@@ -1,5 +1,6 @@
 <script lang="ts">
     import { lang, translate } from "$lib/i18n";
+    import { apiFetch } from "$lib/api-fetch";
 
     interface Feedback {
         id: string;
@@ -16,7 +17,7 @@
     let rows = $state<Feedback[]>([]);
 
     async function load() {
-        const response = await fetch(`/back/api/broker/user-feedback/?message_target=${messageId}`);
+        const response = await apiFetch(`/back/api/broker/user-feedback/?message_target=${messageId}`);
         rows = response.ok ? ((await response.json()).results ?? []) : [];
     }
 

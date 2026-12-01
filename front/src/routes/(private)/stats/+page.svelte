@@ -2,6 +2,7 @@
     import { onMount } from "svelte";
     import DateRange from "$lib/components/DateRange.svelte";
     import { lang, translate } from "$lib/i18n";
+    import { apiFetch } from "$lib/api-fetch";
 
     interface Stats {
         total_conversations?: number;
@@ -58,7 +59,7 @@
         const params = new URLSearchParams();
         if (start) params.set("min_date", start.slice(0, 10));
         if (end) params.set("max_date", end.slice(0, 10));
-        const response = await fetch(`/back/api/broker/stats/${params.size ? `?${params}` : ""}`);
+        const response = await apiFetch(`/back/api/broker/stats/${params.size ? `?${params}` : ""}`);
         stats = response.ok ? await response.json() : {};
     }
 

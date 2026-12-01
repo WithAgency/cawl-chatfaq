@@ -1,6 +1,7 @@
 <script lang="ts">
     import { onMount } from "svelte";
     import { lang, translate } from "$lib/i18n";
+    import { apiFetch } from "$lib/api-fetch";
 
     interface ThemeField {
         section?: string;
@@ -47,7 +48,7 @@
     }
 
     onMount(async () => {
-        const response = await fetch("/back/api/widget/theme-defaults/");
+        const response = await apiFetch("/back/api/widget/theme-defaults/");
         if (!response.ok) return;
         defaults = await response.json();
     });

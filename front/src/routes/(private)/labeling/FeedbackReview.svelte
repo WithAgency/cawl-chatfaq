@@ -1,4 +1,5 @@
 <script lang="ts">
+    import { apiFetch } from "$lib/api-fetch";
     let { messageId }: { messageId: string } = $props();
 
     let reviewId = $state<string | null>(null);
@@ -8,7 +9,7 @@
     let timer: ReturnType<typeof setTimeout> | undefined;
 
     async function load() {
-        const response = await fetch(`/back/api/broker/admin-review/?message=${messageId}&limit=1`);
+        const response = await apiFetch(`/back/api/broker/admin-review/?message=${messageId}&limit=1`);
         if (!response.ok) return;
         const review = (await response.json()).results?.[0];
         reviewId = review?.id ?? null;
@@ -24,7 +25,7 @@
             gen_review_type: kind || null,
             gen_review_msg: message,
         };
-        const response = await fetch(reviewId ? `/back/api/broker/admin-review/${reviewId}/` : "/back/api/broker/admin-review/", {
+        const response = await apiFetch(reviewId ? `/back/api/broker/admin-review/${reviewId}/` : "/back/api/broker/admin-review/", {
             method: reviewId ? "PATCH" : "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify(payload),

@@ -2,6 +2,7 @@
     import { onMount } from "svelte";
     import Icon from "$lib/components/Icon.svelte";
     import { lang, translate } from "$lib/i18n";
+    import { apiFetch } from "$lib/api-fetch";
     import FeedbackReview from "./FeedbackReview.svelte";
     import KnowledgeReview from "./KnowledgeReview.svelte";
     import UserFeedbackPanel from "./UserFeedbackPanel.svelte";
@@ -96,9 +97,9 @@
 
     async function load(conversationId: string) {
         const [conversationResponse, progressResponse, listResponse] = await Promise.all([
-            fetch(`/back/api/broker/conversations/${conversationId}/`),
-            fetch(`/back/api/broker/conversations/${conversationId}/review_progress/`),
-            fetch("/back/api/broker/conversations/?limit=50&offset=0"),
+            apiFetch(`/back/api/broker/conversations/${conversationId}/`),
+            apiFetch(`/back/api/broker/conversations/${conversationId}/review_progress/`),
+            apiFetch("/back/api/broker/conversations/?limit=50&offset=0"),
         ]);
         if (conversationResponse.ok) {
             conversation = await conversationResponse.json();

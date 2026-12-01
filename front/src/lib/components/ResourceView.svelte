@@ -3,6 +3,7 @@
     import DateRange from "$lib/components/DateRange.svelte";
     import ThemeFields from "$lib/components/ThemeFields.svelte";
     import { countLabel, lang, translate } from "$lib/i18n";
+    import { apiFetch } from "$lib/api-fetch";
 
     interface Choice {
         value: string;
@@ -178,7 +179,7 @@
             const value = searchValues[filter.field];
             if (value) params.set(filter.field, value);
         }
-        const response = await fetch(`${apiUrl}?${params}`);
+        const response = await apiFetch(`${apiUrl}?${params}`);
         if (!response.ok) {
             items = [];
             total = 0;
@@ -190,7 +191,7 @@
     }
 
     async function loadSchema() {
-        const response = await fetch("/back/api/schema/?format=json");
+        const response = await apiFetch("/back/api/schema/?format=json");
         if (!response.ok) return;
         const openapi = await response.json();
         const normalize = (value: string) => value.replace(/\/$/, "").replace(/^\/back/, "");
@@ -227,7 +228,7 @@
         const next: Record<string, Record<string, string>> = {};
         await Promise.all(
             Object.entries(REF_ENDPOINTS).map(async ([field, endpoint]) => {
-                const response = await fetch(`${endpoint}?limit=100&offset=0`);
+                const response = await apiFetch(`${endpoint}?limit=100&offset=0`);
                 if (!response.ok) return;
                 const body = await response.json();
                 const results = Array.isArray(body) ? body : (body.results ?? []);
@@ -254,7 +255,7 @@
             return;
         }
         editingId = String(item.id);
-        const response = await fetch(`${apiUrl}${item.id}/`);
+        const response = await apiFetch(`${apiUrl}${item.id}/`);
         const body = response.ok ? await response.json() : item;
         const next: Record<string, unknown> = {};
         for (const name of names()) {
@@ -290,7 +291,7 @@
             } else payload[name] = value;
         }
         if (themeField && form.data && typeof form.data === "object") payload.data = form.data;
-        const response = await fetch(editingId ? `${apiUrl}${editingId}/` : apiUrl, {
+        const response = await apiFetch(editingId ? `${apiUrl}${editingId}/` : apiUrl, {
             method: editingId ? "PUT" : "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify(payload),
@@ -305,7 +306,7 @@
 
     async function confirmDelete() {
         if (!deleting?.id) return;
-        const response = await fetch(`${apiUrl}${deleting.id}/`, { method: "DELETE" });
+        const response = await apiFetch(`${apiUrl}${deleting.id}/`, { method: "DELETE" });
         deleting = null;
         if (response.ok) await loadList();
     }
@@ -363,7 +364,7 @@
                 continue;
             }
             if (!filter.endpoint) continue;
-            const response = await fetch(`${filter.endpoint}?limit=50&offset=0`);
+            const response = await apiFetch(`${filter.endpoint}?limit=50&offset=0`);
             if (!response.ok) continue;
             const body = await response.json();
             const results = Array.isArray(body) ? body : (body.results ?? []);

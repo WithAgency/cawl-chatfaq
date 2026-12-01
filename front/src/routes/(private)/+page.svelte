@@ -2,6 +2,7 @@
     import { goto } from "$app/navigation";
     import { onMount } from "svelte";
     import { lang, translate } from "$lib/i18n";
+    import { apiFetch } from "$lib/api-fetch";
 
     let { data } = $props();
     let llms = $state<Array<Record<string, unknown>>>([]);
@@ -33,7 +34,7 @@
         const next: Record<string, Record<string, string>> = {};
         await Promise.all(
             Object.entries(endpoints).map(async ([field, endpoint]) => {
-                const response = await fetch(`${endpoint}?limit=100&offset=0`);
+                const response = await apiFetch(`${endpoint}?limit=100&offset=0`);
                 if (!response.ok) return;
                 const body = await response.json();
                 const map: Record<string, string> = {};
@@ -48,11 +49,11 @@
 
     async function load() {
         const requests = [
-            fetch("/back/api/language-model/llm-configs/?limit=50&offset=0"),
-            fetch("/back/api/widget/widgets/?limit=50&offset=0"),
-            fetch("/back/api/broker/sdks/?limit=50&offset=0"),
+            apiFetch("/back/api/language-model/llm-configs/?limit=50&offset=0"),
+            apiFetch("/back/api/widget/widgets/?limit=50&offset=0"),
+            apiFetch("/back/api/broker/sdks/?limit=50&offset=0"),
         ];
-        if (data.useRay) requests.push(fetch("/back/api/language-model/retriever-configs/?limit=50&offset=0"));
+        if (data.useRay) requests.push(apiFetch("/back/api/language-model/retriever-configs/?limit=50&offset=0"));
         const [llmResponse, widgetResponse, sdkResponse, retrieverResponse] = await Promise.all(requests);
         llms = llmResponse.ok ? ((await llmResponse.json()).results ?? []) : [];
         widgets = widgetResponse.ok ? ((await widgetResponse.json()).results ?? []) : [];
@@ -62,7 +63,7 @@
     }
 
     async function toggle(item: Record<string, unknown>, apiUrl: string) {
-        const response = await fetch(`${apiUrl}${item.id}/`, {
+        const response = await apiFetch(`${apiUrl}${item.id}/`, {
             method: "PATCH",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ enabled: !item.enabled }),
@@ -74,7 +75,7 @@
     }
 
     async function reindex(id: unknown) {
-        await fetch(`/back/api/language-model/retriever-configs/${id}/trigger-reindex/`);
+        await apiFetch(`/back/api/language-model/retriever-configs/${id}/trigger-reindex/`);
     }
 
     function openCard(event: MouseEvent, path: string) {
@@ -85,7 +86,7 @@
 
     async function confirmDelete() {
         if (!deleting) return;
-        const response = await fetch(`${deleting.url}${deleting.id}/`, { method: "DELETE" });
+        const response = await apiFetch(`${deleting.url}${deleting.id}/`, { method: "DELETE" });
         deleting = null;
         if (response.ok) await load();
     }

@@ -1,5 +1,6 @@
 <script lang="ts">
     import { lang, translate } from "$lib/i18n";
+    import { apiFetch } from "$lib/api-fetch";
 
     interface Reference {
         knowledge_item_id?: string;
@@ -34,12 +35,12 @@
                 if (reference.title) loaded.push({ id: "", title: reference.title, content: reference.content });
                 continue;
             }
-            const response = await fetch(`/back/api/language-model/knowledge-items/${reference.knowledge_item_id}/`);
+            const response = await apiFetch(`/back/api/language-model/knowledge-items/${reference.knowledge_item_id}/`);
             if (response.ok) loaded.push(await response.json());
             else if (reference.title) loaded.push({ id: reference.knowledge_item_id, title: reference.title, content: reference.content });
         }
         items = loaded;
-        const reviewResponse = await fetch(`/back/api/broker/admin-review/?message=${messageId}&limit=1`);
+        const reviewResponse = await apiFetch(`/back/api/broker/admin-review/?message=${messageId}&limit=1`);
         if (reviewResponse.ok) {
             const body = await reviewResponse.json();
             const review = body.results?.[0];
@@ -47,7 +48,7 @@
             votes = review?.ki_review_data ?? [];
         }
         if (references.knowledge_base_id) {
-            const choiceResponse = await fetch(
+            const choiceResponse = await apiFetch(
                 `/back/api/language-model/knowledge-items/?knowledge_base__id=${references.knowledge_base_id}&limit=50`,
             );
             if (choiceResponse.ok) choices = (await choiceResponse.json()).results ?? [];
@@ -64,7 +65,7 @@
         next.push({ knowledge_item_id: id, value: current === value ? null : value });
         votes = next;
         const payload = { message: messageId, ki_review_data: votes };
-        await fetch(reviewId ? `/back/api/broker/admin-review/${reviewId}/` : "/back/api/broker/admin-review/", {
+        await apiFetch(reviewId ? `/back/api/broker/admin-review/${reviewId}/` : "/back/api/broker/admin-review/", {
             method: reviewId ? "PATCH" : "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify(payload),

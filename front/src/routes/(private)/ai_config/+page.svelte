@@ -1,12 +1,13 @@
 <script lang="ts">
     import ResourceView from "$lib/components/ResourceView.svelte";
     import { lang, translate } from "$lib/i18n";
+    import { apiFetch } from "$lib/api-fetch";
 
     let { data } = $props();
     let tab = $state("llm");
 
     async function reindex(id: string) {
-        await fetch(`/back/api/language-model/retriever-configs/${id}/trigger-reindex/`);
+        await apiFetch(`/back/api/language-model/retriever-configs/${id}/trigger-reindex/`);
     }
 </script>
 

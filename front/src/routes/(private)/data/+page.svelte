@@ -22,7 +22,19 @@
     <ResourceView
         readableName={translate($lang, "knowledgebase")}
         apiUrl="/back/api/language-model/knowledge-bases/"
-        cardProps={{ lang: translate($lang, "lang") }}
+        explanation={translate($lang, "knowledgebaseexplanation")}
+        cardProps={{
+            lang: translate($lang, "lang"),
+            num_of_data_sources: translate($lang, "datasources"),
+            num_of_knowledge_items: translate($lang, "knowledgeitems"),
+        }}
+        columns={[
+            { key: "name", label: translate($lang, "name") },
+            { key: "lang", label: translate($lang, "lang") },
+            { key: "num_of_data_sources", label: translate($lang, "datasources") },
+            { key: "num_of_knowledge_items", label: translate($lang, "knowledgeitems") },
+        ]}
+        excludeFields={["num_of_data_sources", "num_of_knowledge_items"]}
         filters={nameFilter}
         itemActionLabel={translate($lang, "viewknowledgeitems")}
         itemActionTestId={(item) => `view knowledge items ${item.name}`}
@@ -35,8 +47,29 @@
     <ResourceView
         readableName={translate($lang, "knowledgeitem")}
         apiUrl="/back/api/language-model/knowledge-items/"
-        columns={[{ key: "title", label: translate($lang, "title") }]}
-        filters={nameFilter}
+        explanation={translate($lang, "knowledgeitemexplanation")}
+        columns={[
+            { key: "title", label: translate($lang, "title") },
+            { key: "created_date", label: translate($lang, "created_date") },
+            { key: "knowledge_base", label: translate($lang, "knowledgebase") },
+        ]}
+        filters={[
+            {
+                type: "select",
+                placeholder: translate($lang, "knowledgebase"),
+                field: "knowledge_base__id",
+                endpoint: "/back/api/language-model/knowledge-bases/",
+            },
+            {
+                type: "date",
+                placeholder: translate($lang, "created_date"),
+                field: "created_date",
+                startPlaceholder: translate($lang, "startdate"),
+                endPlaceholder: translate($lang, "enddate"),
+                between: translate($lang, "to"),
+            },
+            ...nameFilter,
+        ]}
         query={itemsKnowledgeBase ? { knowledge_base__id: itemsKnowledgeBase } : {}}
     />
 {/if}

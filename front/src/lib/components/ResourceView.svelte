@@ -1,11 +1,23 @@
 <script lang="ts">
     import { onMount } from "svelte";
+    import DateRange from "$lib/components/DateRange.svelte";
+    import ThemeFields from "$lib/components/ThemeFields.svelte";
     import { countLabel, lang, translate } from "$lib/i18n";
 
+    interface Choice {
+        value: string;
+        label: string;
+    }
+
     interface FilterSpec {
-        type: "search" | "bool";
+        type: "search" | "bool" | "date" | "select";
         placeholder: string;
         field: string;
+        startPlaceholder?: string;
+        endPlaceholder?: string;
+        between?: string;
+        choices?: Choice[];
+        endpoint?: string;
     }
 
     interface Section {
@@ -16,12 +28,14 @@
     interface Column {
         key: string;
         label: string;
+        sortable?: boolean;
     }
 
     interface SchemaProp {
         type?: string;
         readOnly?: boolean;
         title?: string;
+        choices?: { value: string; label: string }[];
     }
 
     interface Item {
@@ -30,11 +44,33 @@
         [key: string]: unknown;
     }
 
+    interface ExtraAction {
+        label: string;
+        disabled?: (item: Item) => boolean;
+        run: (item: Item) => void;
+    }
+
+    const REF_ENDPOINTS: Record<string, string> = {
+        fsm_def: "/back/api/fsm/definitions/",
+        knowledge_base: "/back/api/language-model/knowledge-bases/",
+        theme: "/back/api/widget/themes/",
+    };
+
+    const LONG_FIELDS = new Set([
+        "prompt",
+        "content",
+        "metadata",
+        "custom_css",
+        "custom_i_framed_msgs",
+        "initial_conversation_metadata",
+        "script",
+    ]);
+
     let {
         readableName,
         apiUrl,
         titleProps = ["name"],
-        cardProps = {},
+        cardProps = undefined,
         columns = [],
         filters = [],
         sections = null,
@@ -42,9 +78,12 @@
         secretFields = ["password", "api_key"],
         readOnly = false,
         query = {},
+        explanation = "",
+        themeField = false,
         itemActionTestId = null,
         itemActionLabel = "",
         onItemAction = (_item: Item) => {},
+        extraAction = null,
         onOpen = null,
     }: {
         readableName: string;
@@ -58,22 +97,33 @@
         secretFields?: string[];
         readOnly?: boolean;
         query?: Record<string, string>;
+        explanation?: string;
+        themeField?: boolean;
         itemActionTestId?: ((item: Item) => string) | null;
         itemActionLabel?: string;
         onItemAction?: (item: Item) => void;
+        extraAction?: ExtraAction | null;
         onOpen?: ((item: Item) => void) | null;
     } = $props();
 
     let items = $state<Item[]>([]);
+    let total = $state(0);
     let mode = $state<"list" | "write">("list");
+    let tableMode = $state(false);
     let editingId = $state<string | null>(null);
-    let form = $state<Record<string, string>>({});
+    let form = $state<Record<string, unknown>>({});
     let properties = $state<Record<string, SchemaProp>>({});
+    let requiredFields = $state<string[]>([]);
     let searchValues = $state<Record<string, string>>({});
+    let choices = $state<Record<string, Choice[]>>({});
+    let refNames = $state<Record<string, Record<string, string>>>({});
     let saveError = $state("");
+    let deleting = $state<Item | null>(null);
+    let openSelect = $state("");
     let searchTimer: ReturnType<typeof setTimeout> | undefined;
 
-    const useCards = $derived(Object.keys(cardProps).length > 0);
+    const useCards = $derived(cardProps !== undefined && !tableMode);
+    const showToggles = $derived(cardProps !== undefined && columns.length > 0);
     const countText = $derived(countLabel($lang, items.length, readableName));
 
     function titleOf(item: Item): string {
@@ -88,9 +138,28 @@
             return sections.flatMap((section) => section.fields);
         }
         const fromSchema = Object.entries(properties)
-            .filter(([name, prop]) => !prop.readOnly && !excludeFields.includes(name) && name !== "id")
+            .filter(([name, prop]) => !prop.readOnly && !excludeFields.includes(name) && name !== "id" && name !== "data")
             .map(([name]) => name);
         return fromSchema.length ? fromSchema : ["name"];
+    }
+
+    function shown(item: Item, key: string): string {
+        const value = item[key];
+        if (value && typeof value === "object" && !Array.isArray(value) && "name" in value) {
+            return String((value as { name?: unknown }).name ?? "");
+        }
+        if (Array.isArray(value)) {
+            return value
+                .map((entry) =>
+                    entry && typeof entry === "object" && "name" in entry
+                        ? String((entry as { name?: unknown }).name ?? "")
+                        : String(entry ?? ""),
+                )
+                .filter(Boolean)
+                .join(", ");
+        }
+        if (value === undefined || value === null || value === "") return "";
+        return refNames[key]?.[String(value)] ?? String(value);
     }
 
     async function loadList() {
@@ -99,16 +168,25 @@
             if (value) params.set(key, value);
         }
         for (const filter of filters) {
+            if (filter.type === "date") {
+                const start = searchValues[`${filter.field}__gte`];
+                const end = searchValues[`${filter.field}__lte`];
+                if (start) params.set(`${filter.field}__gte`, start);
+                if (end) params.set(`${filter.field}__lte`, end);
+                continue;
+            }
             const value = searchValues[filter.field];
             if (value) params.set(filter.field, value);
         }
         const response = await fetch(`${apiUrl}?${params}`);
         if (!response.ok) {
             items = [];
+            total = 0;
             return;
         }
         const body = await response.json();
         items = Array.isArray(body) ? body : (body.results ?? []);
+        total = Array.isArray(body) ? items.length : (body.count ?? items.length);
     }
 
     async function loadSchema() {
@@ -122,7 +200,45 @@
             ? openapi.paths[path]?.post?.requestBody?.content?.["application/json"]?.schema?.$ref
             : undefined;
         const schemaName = ref?.split("/").pop();
-        properties = schemaName ? (openapi.components?.schemas?.[schemaName]?.properties ?? {}) : {};
+        const schema = schemaName ? openapi.components?.schemas?.[schemaName] : undefined;
+        const schemas = openapi.components?.schemas ?? {};
+        const raw = (schema?.properties ?? {}) as Record<string, Record<string, unknown>>;
+        const nextProps: Record<string, SchemaProp> = {};
+        for (const [name, info] of Object.entries(raw)) {
+            const ref = typeof info.$ref === "string" ? info.$ref : "";
+            const target = ref ? schemas[ref.split("/").pop() ?? ""] : undefined;
+            const enums = Array.isArray(target?.enum)
+                ? target.enum
+                : Array.isArray(info.enum)
+                  ? info.enum
+                  : undefined;
+            nextProps[name] = {
+                type: typeof info.type === "string" ? info.type : target?.type,
+                readOnly: info.readOnly === true,
+                title: typeof info.title === "string" ? info.title : undefined,
+                choices: enums?.map((value: unknown) => ({ value: String(value), label: String(value) })),
+            };
+        }
+        properties = nextProps;
+        requiredFields = Array.isArray(schema?.required) ? schema.required : [];
+    }
+
+    async function loadRefs() {
+        const next: Record<string, Record<string, string>> = {};
+        await Promise.all(
+            Object.entries(REF_ENDPOINTS).map(async ([field, endpoint]) => {
+                const response = await fetch(`${endpoint}?limit=100&offset=0`);
+                if (!response.ok) return;
+                const body = await response.json();
+                const results = Array.isArray(body) ? body : (body.results ?? []);
+                const map: Record<string, string> = {};
+                for (const item of results) {
+                    map[String(item.id)] = String(item.name ?? item.fsm_name ?? item.id ?? "");
+                }
+                next[field] = map;
+            }),
+        );
+        refNames = next;
     }
 
     function startAdd() {
@@ -140,11 +256,15 @@
         editingId = String(item.id);
         const response = await fetch(`${apiUrl}${item.id}/`);
         const body = response.ok ? await response.json() : item;
-        const next: Record<string, string> = {};
+        const next: Record<string, unknown> = {};
         for (const name of names()) {
             const value = body[name];
-            next[name] = value === undefined || value === null ? "" : String(value);
+            if (value === undefined || value === null) next[name] = "";
+            else if (typeof value === "boolean") next[name] = value ? "true" : "false";
+            else if (typeof value === "object") next[name] = value;
+            else next[name] = String(value);
         }
+        if (body.data && typeof body.data === "object") next.data = body.data;
         form = next;
         saveError = "";
         mode = "write";
@@ -154,16 +274,22 @@
         const payload: Record<string, unknown> = {};
         for (const name of names()) {
             const value = form[name];
-            if (value === undefined || value === "") continue;
             const type = properties[name]?.type;
-            if (type === "integer" || type === "number") {
-                payload[name] = Number(value);
-            } else if (type === "boolean") {
-                payload[name] = value === "true";
-            } else {
-                payload[name] = value;
+            if (type === "boolean") {
+                if (value === "true") payload[name] = true;
+                else if (editingId) payload[name] = false;
+                continue;
             }
+            if (value === undefined || value === "") continue;
+            if (type === "integer" || type === "number") payload[name] = Number(value);
+            else if (type === "array" && typeof value === "string") {
+                payload[name] = value
+                    .split(",")
+                    .map((part) => part.trim())
+                    .filter(Boolean);
+            } else payload[name] = value;
         }
+        if (themeField && form.data && typeof form.data === "object") payload.data = form.data;
         const response = await fetch(editingId ? `${apiUrl}${editingId}/` : apiUrl, {
             method: editingId ? "PUT" : "POST",
             headers: { "Content-Type": "application/json" },
@@ -175,6 +301,13 @@
         }
         mode = "list";
         await loadList();
+    }
+
+    async function confirmDelete() {
+        if (!deleting?.id) return;
+        const response = await fetch(`${apiUrl}${deleting.id}/`, { method: "DELETE" });
+        deleting = null;
+        if (response.ok) await loadList();
     }
 
     function onSearch(field: string, value: string) {
@@ -192,21 +325,77 @@
         return "text";
     }
 
+    function isBool(name: string): boolean {
+        return properties[name]?.type === "boolean";
+    }
+
+    function isRequired(name: string): boolean {
+        return requiredFields.includes(name);
+    }
+
+    function choicesOf(name: string): { value: string; label: string }[] {
+        return properties[name]?.choices ?? [];
+    }
+
     function isLong(name: string): boolean {
-        return ["prompt", "content", "metadata"].includes(name);
+        return LONG_FIELDS.has(name);
+    }
+
+    function fieldValue(name: string): string {
+        const value = form[name];
+        return value === undefined || value === null ? "" : String(value);
+    }
+
+    function cell(item: Item, key: string): string {
+        return shown(item, key);
+    }
+
+    function themeValue(): Record<string, unknown> | null {
+        return typeof form.data === "object" && form.data !== null ? (form.data as Record<string, unknown>) : null;
+    }
+
+    async function loadChoices() {
+        const next: Record<string, Choice[]> = {};
+        for (const filter of filters) {
+            if (filter.type !== "select") continue;
+            if (filter.choices) {
+                next[filter.field] = filter.choices;
+                continue;
+            }
+            if (!filter.endpoint) continue;
+            const response = await fetch(`${filter.endpoint}?limit=50&offset=0`);
+            if (!response.ok) continue;
+            const body = await response.json();
+            const results = Array.isArray(body) ? body : (body.results ?? []);
+            next[filter.field] = results.map((item: Item) => ({
+                value: String(item.id ?? ""),
+                label: String(item.name ?? item.id ?? ""),
+            }));
+        }
+        choices = next;
     }
 
     onMount(() => {
         loadSchema();
+        loadChoices();
+        loadRefs();
         loadList();
+        const closeSelect = () => {
+            openSelect = "";
+        };
+        document.addEventListener("click", closeSelect);
+        return () => document.removeEventListener("click", closeSelect);
     });
 </script>
 
 <div class="resource">
+    {#if explanation}
+        <div class="text-explanation">{@html explanation}</div>
+    {/if}
     {#if filters.length}
         <div class="filters">
             {#each filters as filter}
-                <div data-testid={`filter ${filter.placeholder}`}>
+                <div class={filter.type} data-testid={`filter ${filter.placeholder}`}>
                     {#if filter.type === "search"}
                         <input
                             data-testid={`search ${filter.placeholder}`}
@@ -214,6 +403,32 @@
                             value={searchValues[filter.field] ?? ""}
                             oninput={(event) => onSearch(filter.field, event.currentTarget.value)}
                         />
+                    {:else if filter.type === "date"}
+                        <DateRange
+                            start={searchValues[`${filter.field}__gte`] ?? ""}
+                            end={searchValues[`${filter.field}__lte`] ?? ""}
+                            startPlaceholder={filter.startPlaceholder ?? ""}
+                            endPlaceholder={filter.endPlaceholder ?? ""}
+                            between={filter.between ?? ""}
+                            onchange={(start, end) => {
+                                searchValues = {
+                                    ...searchValues,
+                                    [`${filter.field}__gte`]: start,
+                                    [`${filter.field}__lte`]: end,
+                                };
+                                onSearch(`${filter.field}__gte`, start);
+                            }}
+                        />
+                    {:else if filter.type === "select"}
+                        <select
+                            value={searchValues[filter.field] ?? ""}
+                            onchange={(event) => onSearch(filter.field, event.currentTarget.value)}
+                        >
+                            <option value="">{filter.placeholder}</option>
+                            {#each choices[filter.field] ?? [] as choice}
+                                <option value={choice.value}>{choice.label}</option>
+                            {/each}
+                        </select>
                     {:else}
                         <label>
                             <input
@@ -233,66 +448,150 @@
     {#if mode === "list"}
         <div class="section-header">
             <div class="item-count">{countText}</div>
-            {#if !readOnly}
-                <button type="button" data-testid={`add ${readableName}`} onclick={startAdd}>
-                    + {translate($lang, "additem", { readablename: readableName })}
-                </button>
-            {/if}
+            <div class="header-actions">
+                {#if !readOnly}
+                    <button type="button" data-testid={`add ${readableName}`} onclick={startAdd}>
+                        + {translate($lang, "additem", { readablename: readableName })}
+                    </button>
+                {/if}
+                {#if showToggles}
+                    <button
+                        type="button"
+                        class="view-toggle view-cards"
+                        class:selected={!tableMode}
+                        aria-label="Cards"
+                        onclick={() => (tableMode = false)}
+                    ></button>
+                    <button
+                        type="button"
+                        class="view-toggle view-table"
+                        class:selected={tableMode}
+                        aria-label="Table"
+                        onclick={() => (tableMode = true)}
+                    ></button>
+                {/if}
+            </div>
         </div>
 
         {#if useCards}
             <div class="cards">
                 {#each items as item}
-                    <article data-testid={`${titleOf(item)} card`}>
-                        <button type="button" class="card-body" onclick={() => startEdit(item)}>
-                            <h3>{titleOf(item)}</h3>
-                            {#each Object.entries(cardProps) as [key, label]}
-                                <p><span>{label}:</span> {item[key] ?? ""}</p>
-                            {/each}
-                        </button>
-                        {#if !readOnly}
-                            <button type="button" data-testid={`edit ${titleOf(item)}`} onclick={() => startEdit(item)}>
-                                {translate($lang, "edit")}
+                    <div class="card-wrapper">
+                        <article class="box-card" data-testid={`${titleOf(item)} card`}>
+                            <button type="button" class="card-hit" onclick={() => startEdit(item)}>
+                                <h3>{titleOf(item)}</h3>
+                                {#each Object.entries(cardProps ?? {}) as [key, label]}
+                                    <p class="property"><span>{label}:</span> {shown(item, key)}</p>
+                                {/each}
                             </button>
-                        {/if}
+                            {#if !readOnly}
+                                <div class="commands">
+                                    <button
+                                        type="button"
+                                        class="command-delete"
+                                        aria-label={translate($lang, "delete")}
+                                        onclick={() => (deleting = item)}
+                                    ></button>
+                                    <button type="button" data-testid={`edit ${titleOf(item)}`} onclick={() => startEdit(item)}>
+                                        {translate($lang, "edit")}
+                                    </button>
+                                </div>
+                            {/if}
+                        </article>
                         {#if itemActionTestId}
-                            <button type="button" data-testid={itemActionTestId(item)} onclick={() => onItemAction(item)}>
+                            <button
+                                type="button"
+                                class="extra-action"
+                                data-testid={itemActionTestId(item)}
+                                onclick={() => onItemAction(item)}
+                            >
                                 {itemActionLabel}
                             </button>
                         {/if}
-                    </article>
+                        {#if extraAction}
+                            <button
+                                type="button"
+                                class="extra-action"
+                                disabled={extraAction.disabled?.(item) ?? false}
+                                onclick={() => extraAction?.run(item)}
+                            >
+                                {extraAction.label}
+                            </button>
+                        {/if}
+                    </div>
                 {/each}
+                {#if !readOnly}
+                    <button type="button" class="box-card-add" onclick={startAdd}>
+                        <span>
+                            +
+                            {translate($lang, "additem", { readablename: readableName })}
+                        </span>
+                    </button>
+                {/if}
             </div>
         {:else}
             <table>
+                {#if columns.length}
+                    <thead>
+                        <tr>
+                            {#each columns as column}
+                                <th>
+                                    {column.label}{#if column.sortable}<span class="sort">▾</span>{/if}
+                                </th>
+                            {/each}
+                            {#if onOpen}
+                                <th class="col-edit"></th>
+                            {:else if !readOnly}
+                                <th class="col-edit" style:width="{translate($lang, 'edit').length * 13}px"></th>
+                                <th class="col-delete"></th>
+                            {/if}
+                        </tr>
+                    </thead>
+                {/if}
                 <tbody>
                     {#each items as item}
                         <tr>
                             {#each columns as column}
-                                <td>{item[column.key] ?? ""}</td>
+                                <td>{cell(item, column.key)}</td>
                             {:else}
                                 <td>{titleOf(item)}</td>
                             {/each}
                             {#if onOpen}
-                                <td>
-                                    <button type="button" data-testid={`view ${item.name ?? ""}`} onclick={() => onOpen?.(item)}>
+                                <td class="view-cell">
+                                    <button type="button" class="view-link" data-testid={`view ${item.name ?? ""}`} onclick={() => onOpen?.(item)}>
                                         {translate($lang, "view")}
                                     </button>
                                 </td>
                             {:else if !readOnly}
-                                <td>
-                                    <button type="button" data-testid={`edit ${titleOf(item)}`} onclick={() => startEdit(item)}>
+                                <td class="col-edit">
+                                    <button type="button" class="command-edit" data-testid={`edit ${titleOf(item)}`} onclick={() => startEdit(item)}>
                                         {translate($lang, "edit")}
                                     </button>
+                                </td>
+                                <td class="col-delete">
+                                    <button
+                                        type="button"
+                                        class="command-delete"
+                                        aria-label={translate($lang, "delete")}
+                                        onclick={() => (deleting = item)}
+                                    ></button>
                                 </td>
                             {/if}
                         </tr>
                     {/each}
                 </tbody>
             </table>
+            {#if tableMode && !readOnly}
+                <button type="button" class="table-row-add" onclick={startAdd}>
+                    <span><span class="plus">+</span>{translate($lang, "additem", { readablename: readableName })}</span>
+                </button>
+            {/if}
         {/if}
+        <div class="total">Total: {total}</div>
     {:else}
-        <button type="button" data-testid="back" onclick={() => (mode = "list")}>{translate($lang, "back")}</button>
+        <button type="button" class="back-link" data-testid="back" onclick={() => (mode = "list")}>
+            ‹ {translate($lang, "back")}
+        </button>
         <form
             onsubmit={(event) => {
                 event.preventDefault();
@@ -301,32 +600,164 @@
         >
             {#if sections}
                 {#each sections as section}
-                    <h2>{section.title}</h2>
-                    {#each section.fields as name}
-                        <label>
-                            {translate($lang, name)}
-                            {#if isLong(name)}
-                                <textarea data-testid={name} bind:value={form[name]}></textarea>
+                    <section class="form-section">
+                        <h2>{section.title}</h2>
+                        {#each section.fields as name}
+                            {#if choicesOf(name).length}
+                                <div class="field-block">
+                                    <span class="field-name">{translate($lang, name)}{#if isRequired(name)}<span class="req">*</span>{/if}</span>
+                                    <div class="field-select" class:open={openSelect === name}>
+                                        <button
+                                            type="button"
+                                            data-testid={name}
+                                            aria-haspopup="listbox"
+                                            aria-expanded={openSelect === name}
+                                            onclick={(event) => {
+                                                event.stopPropagation();
+                                                openSelect = openSelect === name ? "" : name;
+                                            }}
+                                        >
+                                            <span>{fieldValue(name)}</span>
+                                            <span class="chevron"></span>
+                                        </button>
+                                        {#if openSelect === name}
+                                            <ul role="listbox">
+                                                {#each choicesOf(name) as choice}
+                                                    <li>
+                                                        <button
+                                                            type="button"
+                                                            role="option"
+                                                            aria-selected={fieldValue(name) === choice.value}
+                                                            onclick={(event) => {
+                                                                event.stopPropagation();
+                                                                form[name] = choice.value;
+                                                                openSelect = "";
+                                                            }}
+                                                        >{choice.label}</button>
+                                                    </li>
+                                                {/each}
+                                            </ul>
+                                        {/if}
+                                    </div>
+                                </div>
+                            {:else if isBool(name)}
+                                <label class="check">
+                                    <input
+                                        data-testid={name}
+                                        type="checkbox"
+                                        checked={fieldValue(name) === "true"}
+                                        onchange={(event) => (form[name] = event.currentTarget.checked ? "true" : "false")}
+                                    />
+                                    {translate($lang, name)}
+                                </label>
+                            {:else if isLong(name)}
+                                <label>
+                                    {translate($lang, name)}{#if isRequired(name)}<span class="req">*</span>{/if}
+                                    <textarea data-testid={name} value={fieldValue(name)} oninput={(event) => (form[name] = event.currentTarget.value)}></textarea>
+                                </label>
                             {:else}
-                                <input data-testid={name} type={inputType(name)} bind:value={form[name]} />
+                                <label>
+                                    {translate($lang, name)}{#if isRequired(name)}<span class="req">*</span>{/if}
+                                    <input
+                                        data-testid={name}
+                                        type={inputType(name)}
+                                        value={fieldValue(name)}
+                                        oninput={(event) => (form[name] = event.currentTarget.value)}
+                                    />
+                                </label>
                             {/if}
-                        </label>
-                    {/each}
+                        {/each}
+                    </section>
                 {/each}
             {:else}
-                {#each names() as name}
-                    <label>
-                        {translate($lang, name)}
-                        {#if isLong(name)}
-                            <textarea data-testid={name} bind:value={form[name]}></textarea>
+                <section class="form-section">
+                    {#each names() as name}
+                        {#if choicesOf(name).length}
+                                <div class="field-block">
+                                    <span class="field-name">{translate($lang, name)}{#if isRequired(name)}<span class="req">*</span>{/if}</span>
+                                    <div class="field-select" class:open={openSelect === name}>
+                                        <button
+                                            type="button"
+                                            data-testid={name}
+                                            aria-haspopup="listbox"
+                                            aria-expanded={openSelect === name}
+                                            onclick={(event) => {
+                                                event.stopPropagation();
+                                                openSelect = openSelect === name ? "" : name;
+                                            }}
+                                        >
+                                            <span>{fieldValue(name)}</span>
+                                            <span class="chevron"></span>
+                                        </button>
+                                        {#if openSelect === name}
+                                            <ul role="listbox">
+                                                {#each choicesOf(name) as choice}
+                                                    <li>
+                                                        <button
+                                                            type="button"
+                                                            role="option"
+                                                            aria-selected={fieldValue(name) === choice.value}
+                                                            onclick={(event) => {
+                                                                event.stopPropagation();
+                                                                form[name] = choice.value;
+                                                                openSelect = "";
+                                                            }}
+                                                        >{choice.label}</button>
+                                                    </li>
+                                                {/each}
+                                            </ul>
+                                        {/if}
+                                    </div>
+                                </div>
+                            {:else if isBool(name)}
+                            <label class="check">
+                                <input
+                                    data-testid={name}
+                                    type="checkbox"
+                                    checked={fieldValue(name) === "true"}
+                                    onchange={(event) => (form[name] = event.currentTarget.checked ? "true" : "false")}
+                                />
+                                {translate($lang, name)}
+                            </label>
+                        {:else if isLong(name)}
+                            <label>
+                                {translate($lang, name)}{#if isRequired(name)}<span class="req">*</span>{/if}
+                                <textarea data-testid={name} value={fieldValue(name)} oninput={(event) => (form[name] = event.currentTarget.value)}></textarea>
+                            </label>
                         {:else}
-                            <input data-testid={name} type={inputType(name)} bind:value={form[name]} />
+                            <label>
+                                {translate($lang, name)}{#if isRequired(name)}<span class="req">*</span>{/if}
+                                <input
+                                    data-testid={name}
+                                    type={inputType(name)}
+                                    value={fieldValue(name)}
+                                    oninput={(event) => (form[name] = event.currentTarget.value)}
+                                />
+                            </label>
                         {/if}
-                    </label>
-                {/each}
+                    {/each}
+                </section>
+            {/if}
+            {#if themeField}
+                <ThemeFields value={themeValue()} onchange={(next) => (form.data = next)} />
             {/if}
             {#if saveError}<p>{saveError}</p>{/if}
-            <button type="submit" data-testid="save changes">{translate($lang, "saved")}</button>
+            <div class="form-actions">
+                <button type="submit" data-testid="save changes">Save changes</button>
+            </div>
         </form>
     {/if}
 </div>
+
+{#if deleting}
+    <div class="dialog-backdrop">
+        <div class="dialog" role="dialog" aria-modal="true">
+            <h2>{translate($lang, "warning")}</h2>
+            <p>{translate($lang, "deleteitemwarning")}</p>
+            <div class="dialog-actions">
+                <button type="button" onclick={() => (deleting = null)}>{translate($lang, "cancel")}</button>
+                <button type="button" class="confirm" onclick={confirmDelete}>{translate($lang, "confirm")}</button>
+            </div>
+        </div>
+    </div>
+{/if}

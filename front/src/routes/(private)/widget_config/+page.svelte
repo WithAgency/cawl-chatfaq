@@ -19,16 +19,72 @@
     <ResourceView
         readableName={translate($lang, "widget")}
         apiUrl="/back/api/widget/widgets/"
-        cardProps={{ domain: translate($lang, "domain") }}
+        cardProps={{
+            domain: translate($lang, "domain"),
+            fsm_def: translate($lang, "fsmdef"),
+        }}
+        columns={[
+            { key: "name", label: translate($lang, "name") },
+            { key: "domain", label: translate($lang, "domain") },
+            { key: "fsm_def", label: translate($lang, "fsmdef") },
+        ]}
         sections={[
-            { title: translate($lang, "general"), fields: ["name", "domain"] },
+            {
+                title: translate($lang, "general"),
+                fields: ["name", "domain", "fsm_def", "chatfaq_ws", "lang"],
+            },
+            {
+                title: translate($lang, "look & feel"),
+                fields: [
+                    "title",
+                    "subtitle",
+                    "full_screen",
+                    "only_chat",
+                    "start_small_mode",
+                    "start_with_history_closed",
+                    "disable_day_night_mode",
+                    "enable_logout",
+                    "hide_sources",
+                    "show_tool_messages",
+                    "sources_first",
+                    "stick_input_prompt",
+                    "fit_to_parent",
+                    "allow_attachments",
+                ],
+            },
+            {
+                title: translate($lang, "interfacing"),
+                fields: [
+                    "speech_recognition",
+                    "speech_recognition_lang",
+                    "speech_recognition_auto_send",
+                    "speech_recognition_always_on",
+                    "speech_recognition_phrase_activation",
+                    "speech_recognition_beep",
+                    "speech_recognition_interim_results",
+                    "speech_synthesis",
+                    "speech_synthesis_pitch",
+                    "speech_synthesis_rate",
+                    "speech_synthesis_voices",
+                    "speech_synthesis_enabled_by_default",
+                ],
+            },
+            {
+                title: translate($lang, "advanced"),
+                fields: ["custom_css", "initial_conversation_metadata", "custom_i_framed_msgs", "enable_resend"],
+            },
+            { title: translate($lang, "theme"), fields: ["theme"] },
+            { title: translate($lang, "authentication"), fields: ["authentication_required"] },
+            { title: translate($lang, "script"), fields: ["script"] },
         ]}
     />
 {:else}
     <ResourceView
         readableName={translate($lang, "theme")}
         apiUrl="/back/api/widget/themes/"
-        cardProps={{ name: translate($lang, "name") }}
+        cardProps={{}}
+        columns={[{ key: "name", label: translate($lang, "name") }]}
         sections={[{ title: translate($lang, "general"), fields: ["name"] }]}
+        themeField={true}
     />
 {/if}

@@ -7,29 +7,87 @@
     let llms = $state<Array<Record<string, unknown>>>([]);
     let widgets = $state<Array<Record<string, unknown>>>([]);
     let sdks = $state<Array<Record<string, unknown>>>([]);
+    let retrievers = $state<Array<Record<string, unknown>>>([]);
+    let names = $state<Record<string, Record<string, string>>>({});
+    let deleting = $state<{ id: unknown; url: string } | null>(null);
+
+    function formatDate(value: unknown): string {
+        if (typeof value !== "string" || !value) return "";
+        const date = new Date(value);
+        if (Number.isNaN(date.getTime())) return "";
+        const pad = (part: number) => String(part).padStart(2, "0");
+        return `${pad(date.getDate())}/${pad(date.getMonth() + 1)}/${date.getFullYear()} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
+    }
+
+    function label(field: string, value: unknown): string {
+        if (value && typeof value === "object" && "name" in value) return String((value as { name?: unknown }).name ?? "");
+        if (value === undefined || value === null || value === "") return "";
+        return names[field]?.[String(value)] ?? String(value);
+    }
+
+    async function loadNames() {
+        const endpoints: Record<string, string> = {
+            fsm_def: "/back/api/fsm/definitions/",
+            knowledge_base: "/back/api/language-model/knowledge-bases/",
+        };
+        const next: Record<string, Record<string, string>> = {};
+        await Promise.all(
+            Object.entries(endpoints).map(async ([field, endpoint]) => {
+                const response = await fetch(`${endpoint}?limit=100&offset=0`);
+                if (!response.ok) return;
+                const body = await response.json();
+                const map: Record<string, string> = {};
+                for (const item of body.results ?? []) {
+                    map[String(item.id)] = String(item.name ?? item.fsm_name ?? item.id ?? "");
+                }
+                next[field] = map;
+            }),
+        );
+        names = next;
+    }
 
     async function load() {
-        const [llmResponse, widgetResponse, sdkResponse] = await Promise.all([
+        const requests = [
             fetch("/back/api/language-model/llm-configs/?limit=50&offset=0"),
             fetch("/back/api/widget/widgets/?limit=50&offset=0"),
             fetch("/back/api/broker/sdks/?limit=50&offset=0"),
-        ]);
+        ];
+        if (data.useRay) requests.push(fetch("/back/api/language-model/retriever-configs/?limit=50&offset=0"));
+        const [llmResponse, widgetResponse, sdkResponse, retrieverResponse] = await Promise.all(requests);
         llms = llmResponse.ok ? ((await llmResponse.json()).results ?? []) : [];
         widgets = widgetResponse.ok ? ((await widgetResponse.json()).results ?? []) : [];
         sdks = sdkResponse.ok ? ((await sdkResponse.json()).results ?? []) : [];
+        retrievers = retrieverResponse?.ok ? ((await retrieverResponse.json()).results ?? []) : [];
+        await loadNames();
     }
 
-    async function toggle(item: Record<string, unknown>) {
-        const response = await fetch(`/back/api/language-model/llm-configs/${item.id}/`, {
+    async function toggle(item: Record<string, unknown>, apiUrl: string) {
+        const response = await fetch(`${apiUrl}${item.id}/`, {
             method: "PATCH",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ enabled: !item.enabled }),
         });
-        if (response.ok) {
-            const body = await response.json();
-            item.enabled = body.enabled;
-            llms = llms.map((llm) => (llm.id === item.id ? body : llm));
-        }
+        if (!response.ok) return;
+        const body = await response.json();
+        if (apiUrl.includes("llm-configs")) llms = llms.map((llm) => (llm.id === item.id ? body : llm));
+        else retrievers = retrievers.map((retriever) => (retriever.id === item.id ? body : retriever));
+    }
+
+    async function reindex(id: unknown) {
+        await fetch(`/back/api/language-model/retriever-configs/${id}/trigger-reindex/`);
+    }
+
+    function openCard(event: MouseEvent, path: string) {
+        const target = event.target as HTMLElement;
+        if (target.closest(".switch, .commands")) return;
+        goto(path);
+    }
+
+    async function confirmDelete() {
+        if (!deleting) return;
+        const response = await fetch(`${deleting.url}${deleting.id}/`, { method: "DELETE" });
+        deleting = null;
+        if (response.ok) await load();
     }
 
     onMount(load);
@@ -37,39 +95,151 @@
 
 <h1>{translate($lang, "welcome", { name: data.user?.first_name ?? "" })}</h1>
 
-<section>
-    <h2>{translate($lang, "fsms")}</h2>
-    {#if sdks.length === 0}
-        <p data-testid="no sdks">{translate($lang, "nosdks")}</p>
-    {/if}
-</section>
+<div class="dashboard-body">
+    <div class="text-explanation">{@html translate($lang, "dashboardexplanation")}</div>
 
-<section>
-    <h2>{translate($lang, "llms")}</h2>
-    {#if llms.length === 0}
-        <p data-testid="no llms">{translate($lang, "nollms")}</p>
-    {/if}
-    {#each llms as item}
-        <article>
-            <button type="button" data-testid={`${item.name} card`} onclick={() => goto("/ai_config")}>
-                {item.name}
-            </button>
-            <label data-testid={`enable ${item.name}`}>
-                {translate($lang, "enabled")}
-                <input type="checkbox" checked={Boolean(item.enabled)} onchange={() => toggle(item)} />
-            </label>
-        </article>
-    {/each}
-</section>
+    <h2 class="section-title">{translate($lang, "fsms")}</h2>
+    <div class="cards">
+        {#if sdks.length === 0}
+            <p class="no-items" data-testid="no sdks">{translate($lang, "nosdks")}</p>
+        {:else}
+            {#each sdks as item}
+                <div class="card-wrapper">
+                    <article class="box-card">
+                        <h3>{item.fsm_name}</h3>
+                        <p class="property"><span>{translate($lang, "created_date")}:</span> {formatDate(item.created_date)}</p>
+                    </article>
+                </div>
+            {/each}
+        {/if}
+    </div>
 
-<section>
-    <h2>{translate($lang, "widgets")}</h2>
-    {#if widgets.length === 0}
-        <p data-testid="no widgets">{translate($lang, "nowidgets")}</p>
+    {#if data.useRay}
+        <h2 class="section-title">{translate($lang, "retrievers")}</h2>
+        <div class="cards">
+            {#if retrievers.length === 0}
+                <p class="no-items">{translate($lang, "noretrievers")}</p>
+            {:else}
+                {#each retrievers as item}
+                    <div class="card-wrapper">
+                        <article class="box-card" data-testid={`${item.name} card`} onclick={(event) => openCard(event, "/ai_config")}>
+                            <h3>{item.name}</h3>
+                            <p class="property switch-row">
+                                <span>{translate($lang, "enabled")}:</span>
+                                <label class="switch" data-testid={`enable ${item.name}`}>
+                                    <input
+                                        type="checkbox"
+                                        checked={Boolean(item.enabled)}
+                                        onchange={() => toggle(item, "/back/api/language-model/retriever-configs/")}
+                                    />
+                                    <span class="track"></span>
+                                </label>
+                            </p>
+                            <p class="property"><span>{translate($lang, "modelname")}:</span> {label("model_name", item.model_name)}</p>
+                            <p class="property"><span>{translate($lang, "retrievertype")}:</span> {item.retriever_type ?? ""}</p>
+                            <div class="commands">
+                                <button
+                                    type="button"
+                                    class="command-delete"
+                                    aria-label={translate($lang, "delete")}
+                                    onclick={() => (deleting = { id: item.id, url: "/back/api/language-model/retriever-configs/" })}
+                                ></button>
+                                <button type="button" class="command-edit" data-testid={`edit ${item.name}`} onclick={() => goto("/ai_config")}>
+                                    {translate($lang, "edit")}
+                                </button>
+                            </div>
+                        </article>
+                        <button
+                            type="button"
+                            class="extra-action"
+                            disabled={item.index_status === "up_to_date"}
+                            onclick={() => reindex(item.id)}
+                        >
+                            {translate($lang, "reindex")}
+                        </button>
+                    </div>
+                {/each}
+            {/if}
+        </div>
     {/if}
-    {#each widgets as item}
-        <button type="button" data-testid={`${item.name} card`} onclick={() => goto("/widget_config")}>
-            {item.name}
-        </button>
-    {/each}
-</section>
+
+    <h2 class="section-title">{translate($lang, "llms")}</h2>
+    <div class="cards">
+        {#if llms.length === 0}
+            <p class="no-items" data-testid="no llms">{translate($lang, "nollms")}</p>
+        {:else}
+            {#each llms as item}
+                <div class="card-wrapper">
+                    <article class="box-card" data-testid={`${item.name} card`} onclick={(event) => openCard(event, "/ai_config")}>
+                        <h3>{item.name}</h3>
+                        <p class="property switch-row">
+                            <span>{translate($lang, "enabled")}:</span>
+                            <label class="switch" data-testid={`enable ${item.name}`}>
+                                <input
+                                    type="checkbox"
+                                    checked={Boolean(item.enabled)}
+                                    onchange={() => toggle(item, "/back/api/language-model/llm-configs/")}
+                                />
+                                <span class="track"></span>
+                            </label>
+                        </p>
+                        <p class="property"><span>{translate($lang, "llmtype")}:</span> {item.llm_type ?? ""}</p>
+                        <p class="property"><span>{translate($lang, "llmname")}:</span> {item.llm_name ?? ""}</p>
+                        <div class="commands">
+                            <button
+                                type="button"
+                                class="command-delete"
+                                aria-label={translate($lang, "delete")}
+                                onclick={() => (deleting = { id: item.id, url: "/back/api/language-model/llm-configs/" })}
+                            ></button>
+                            <button type="button" class="command-edit" data-testid={`edit ${item.name}`} onclick={() => goto("/ai_config")}>
+                                {translate($lang, "edit")}
+                            </button>
+                        </div>
+                    </article>
+                </div>
+            {/each}
+        {/if}
+    </div>
+
+    <h2 class="section-title">{translate($lang, "widgets")}</h2>
+    <div class="cards">
+        {#if widgets.length === 0}
+            <p class="no-items" data-testid="no widgets">{translate($lang, "nowidgets")}</p>
+        {:else}
+            {#each widgets as item}
+                <div class="card-wrapper">
+                    <article class="box-card" data-testid={`${item.name} card`} onclick={(event) => openCard(event, "/widget_config")}>
+                        <h3>{item.name}</h3>
+                        <p class="property"><span>{translate($lang, "domain")}:</span> {item.domain ?? ""}</p>
+                        <p class="property"><span>{translate($lang, "fsmdef")}:</span> {label("fsm_def", item.fsm_def)}</p>
+                        <div class="commands">
+                            <button
+                                type="button"
+                                class="command-delete"
+                                aria-label={translate($lang, "delete")}
+                                onclick={() => (deleting = { id: item.id, url: "/back/api/widget/widgets/" })}
+                            ></button>
+                            <button type="button" class="command-edit" data-testid={`edit ${item.name}`} onclick={() => goto("/widget_config")}>
+                                {translate($lang, "edit")}
+                            </button>
+                        </div>
+                    </article>
+                </div>
+            {/each}
+        {/if}
+    </div>
+</div>
+
+{#if deleting}
+    <div class="dialog-backdrop">
+        <div class="dialog" role="dialog">
+            <h2>{translate($lang, "warning")}</h2>
+            <p>{translate($lang, "deleteitemwarning")}</p>
+            <div class="dialog-actions">
+                <button type="button" onclick={() => (deleting = null)}>{translate($lang, "cancel")}</button>
+                <button type="button" class="confirm" onclick={confirmDelete}>{translate($lang, "confirm")}</button>
+            </div>
+        </div>
+    </div>
+{/if}

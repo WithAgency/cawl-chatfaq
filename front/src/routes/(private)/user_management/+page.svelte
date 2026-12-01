@@ -21,6 +21,8 @@
         apiUrl="/back/api/people/users/"
         titleProps={["first_name", "last_name"]}
         cardProps={{ email: translate($lang, "email") }}
+        columns={[{ key: "email", label: translate($lang, "email") }]}
+        excludeFields={["date_joined", "last_login", "rpc_group"]}
         sections={[
             {
                 title: translate($lang, "userinformation"),
@@ -28,7 +30,7 @@
             },
             {
                 title: translate($lang, "userpermissions"),
-                fields: ["is_active", "is_staff", "is_superuser"],
+                fields: ["is_active", "is_staff", "is_superuser", "groups", "user_permissions"],
             },
         ]}
         secretFields={["password"]}
@@ -37,7 +39,8 @@
     <ResourceView
         readableName={translate($lang, "group")}
         apiUrl="/back/api/people/groups/"
-        cardProps={{ name: translate($lang, "name") }}
+        cardProps={{}}
+        columns={[{ key: "name", label: translate($lang, "name") }]}
         sections={[{ title: translate($lang, "general"), fields: ["name"] }]}
     />
 {/if}

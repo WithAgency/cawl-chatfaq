@@ -4,6 +4,10 @@
 
     let { data } = $props();
     let tab = $state("llm");
+
+    async function reindex(id: string) {
+        await fetch(`/back/api/language-model/retriever-configs/${id}/trigger-reindex/`);
+    }
 </script>
 
 <h1>{translate($lang, "aiconfiguration")}</h1>
@@ -28,26 +32,76 @@
     <ResourceView
         readableName={translate($lang, "llm")}
         apiUrl="/back/api/language-model/llm-configs/"
-        cardProps={{ llm_type: translate($lang, "llmtype"), llm_name: translate($lang, "llmname") }}
+        cardProps={{
+            llm_type: translate($lang, "llmtype"),
+            llm_name: translate($lang, "llmname"),
+            base_url: translate($lang, "baseurl"),
+            model_max_length: translate($lang, "modelMaxLength"),
+            enabled: translate($lang, "enabled"),
+            num_replicas: translate($lang, "numreplicas"),
+        }}
+        columns={[
+            { key: "name", label: translate($lang, "name"), sortable: true },
+            { key: "llm_type", label: translate($lang, "llmtype") },
+            { key: "llm_name", label: translate($lang, "llmname") },
+            { key: "enabled", label: translate($lang, "enabled") },
+            { key: "updated_date", label: translate($lang, "updateddate"), sortable: true },
+        ]}
         secretFields={["api_key"]}
     />
 {:else if tab === "retriever"}
     <ResourceView
         readableName={translate($lang, "retriever")}
         apiUrl="/back/api/language-model/retriever-configs/"
-        cardProps={{ name: translate($lang, "name") }}
+        cardProps={{
+            model_name: translate($lang, "modelname"),
+            retriever_type: translate($lang, "retrievertype"),
+            knowledge_base: translate($lang, "knowledgebase"),
+            batch_size: translate($lang, "batchsize"),
+            device: translate($lang, "device"),
+            enabled: translate($lang, "enabled"),
+            num_replicas: translate($lang, "numreplicas"),
+        }}
+        columns={[
+            { key: "name", label: translate($lang, "name"), sortable: true },
+            { key: "model_name", label: translate($lang, "modelname") },
+            { key: "knowledge_base", label: translate($lang, "knowledgebase") },
+            { key: "retriever_type", label: translate($lang, "retrievertype") },
+            { key: "device", label: translate($lang, "device") },
+            { key: "enabled", label: translate($lang, "enabled") },
+            { key: "updated_date", label: translate($lang, "updateddate"), sortable: true },
+        ]}
+        extraAction={{
+            label: translate($lang, "reindex"),
+            disabled: (item) => item.index_status === "up_to_date",
+            run: (item) => reindex(String(item.id)),
+        }}
     />
-    <p>{translate($lang, "reindex")}</p>
 {:else if tab === "prompt"}
     <ResourceView
         readableName={translate($lang, "prompt")}
         apiUrl="/back/api/language-model/prompt-configs/"
-        cardProps={{ name: translate($lang, "name") }}
+        cardProps={{}}
+        columns={[
+            { key: "name", label: translate($lang, "name"), sortable: true },
+            { key: "updated_date", label: translate($lang, "updateddate"), sortable: true },
+        ]}
     />
 {:else}
     <ResourceView
         readableName={translate($lang, "generation")}
         apiUrl="/back/api/language-model/generation-configs/"
-        cardProps={{ temperature: translate($lang, "temperature") }}
+        cardProps={{
+            temperature: translate($lang, "temperature"),
+            max_tokens: translate($lang, "maxtokens"),
+            seed: translate($lang, "seed"),
+        }}
+        columns={[
+            { key: "name", label: translate($lang, "name"), sortable: true },
+            { key: "temperature", label: translate($lang, "temperature") },
+            { key: "max_tokens", label: translate($lang, "maxtokens") },
+            { key: "seed", label: translate($lang, "seed") },
+            { key: "updated_date", label: translate($lang, "updateddate"), sortable: true },
+        ]}
     />
 {/if}

@@ -23,6 +23,9 @@
     let draftEnd = $state<Date | null>(null);
     let startTime = $state("");
     let endTime = $state("");
+    let startDateText = $state("");
+    let endDateText = $state("");
+    let hoverDay = $state<Date | null>(null);
 
     const weekdays = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
     const right = $derived(new Date(cursor.getFullYear(), cursor.getMonth() + 1, 1));
@@ -34,7 +37,9 @@
     }
 
     function timeOf(value: string): string {
-        return /^(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2})/.exec(value)?.[2] ?? "";
+        const match = /^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2})(?::(\d{2}))?/.exec(value);
+        if (!match) return "";
+        return `${match[2]}:${match[3] ?? "00"}`;
     }
 
     function show(value: string, placeholder: string): string {
@@ -70,35 +75,92 @@
         return new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
     }
 
+    const rangeStart = $derived.by(() => {
+        if (!draftStart) return null;
+        if (draftEnd || !hoverDay) return draftStart;
+        return midnight(hoverDay) < midnight(draftStart) ? hoverDay : draftStart;
+    });
+
+    const rangeEnd = $derived.by(() => {
+        if (draftEnd) return draftEnd;
+        if (!draftStart || !hoverDay) return null;
+        return midnight(hoverDay) < midnight(draftStart) ? draftStart : hoverDay;
+    });
+
     function inRange(day: Date): boolean {
-        if (!draftStart || !draftEnd) return false;
+        if (!rangeStart || !rangeEnd) return false;
         const value = midnight(day);
-        return value > midnight(draftStart) && value < midnight(draftEnd);
+        return value > midnight(rangeStart) && value < midnight(rangeEnd);
+    }
+
+    function preview(day: Date | null) {
+        if (!draftStart || draftEnd) {
+            hoverDay = null;
+            return;
+        }
+        hoverDay = day
+            ? new Date(day.getFullYear(), day.getMonth(), day.getDate())
+            : null;
+        if (!hoverDay || !draftStart) {
+            syncTexts();
+            return;
+        }
+        if (midnight(hoverDay) < midnight(draftStart)) {
+            startDateText = stamp(hoverDay, "").slice(0, 10);
+            endDateText = stamp(draftStart, "").slice(0, 10);
+            return;
+        }
+        startDateText = stamp(draftStart, "").slice(0, 10);
+        endDateText = stamp(hoverDay, "").slice(0, 10);
     }
 
     function openPanel() {
+        hoverDay = null;
         draftStart = parse(start);
         draftEnd = parse(end);
-        startTime = timeOf(start);
-        endTime = timeOf(end);
+        startTime = timeOf(start) || (draftStart ? "00:00:00" : "");
+        endTime = timeOf(end) || (draftEnd ? "00:00:00" : "");
+        syncTexts();
         const base = draftStart ?? new Date();
         cursor = new Date(base.getFullYear(), base.getMonth(), 1);
         open = true;
     }
 
     function pick(day: Date) {
+        hoverDay = null;
         const chosen = new Date(day.getFullYear(), day.getMonth(), day.getDate());
         if (!draftStart || draftEnd) {
             draftStart = chosen;
             draftEnd = null;
+            if (!startTime) startTime = "00:00:00";
+            syncTexts();
+            emitSelection();
             return;
         }
         if (midnight(chosen) < midnight(draftStart)) {
             draftEnd = draftStart;
             draftStart = chosen;
+            if (!endTime) endTime = "00:00:00";
+            syncTexts();
+            emitSelection();
             return;
         }
         draftEnd = chosen;
+        if (!endTime) endTime = "00:00:00";
+        syncTexts();
+        emitSelection();
+    }
+
+    function syncTexts() {
+        startDateText = draftStart ? stamp(draftStart, "").slice(0, 10) : "";
+        endDateText = draftEnd ? stamp(draftEnd, "").slice(0, 10) : "";
+    }
+
+    function emitSelection() {
+        onchange(
+            draftStart ? stamp(draftStart, startTime || "00:00:00") : "",
+            draftEnd ? stamp(draftEnd, endTime || "00:00:00") : "",
+        );
     }
 
     function stamp(date: Date | null, time: string): string {
@@ -120,6 +182,7 @@
         draftEnd = null;
         startTime = "";
         endTime = "";
+        syncTexts();
         onchange("", "");
         open = false;
     }
@@ -142,6 +205,21 @@
     {#if open}
         <button type="button" class="backdrop" aria-label="Close" onclick={() => (open = false)}></button>
         <div class="panel">
+            <div class="time-header">
+                <input readonly bind:value={startDateText} placeholder={startPlaceholder} />
+                <input
+                    bind:value={startTime}
+                    placeholder="00:00:00"
+                    oninput={() => emitSelection()}
+                />
+                <span class="arrow" aria-hidden="true">›</span>
+                <input readonly bind:value={endDateText} placeholder={endPlaceholder} />
+                <input
+                    bind:value={endTime}
+                    placeholder="00:00:00"
+                    oninput={() => emitSelection()}
+                />
+            </div>
             {#each [cursor, right] as month, index}
                 <section>
                     <div class="nav">
@@ -155,42 +233,26 @@
                             <button type="button" onclick={() => shift(12)} aria-label="Next year">»</button>
                         {/if}
                     </div>
-                    <div class="fields">
-                        <input
-                            placeholder={index === 0 ? startPlaceholder : endPlaceholder}
-                            value={index === 0
-                                ? draftStart
-                                    ? stamp(draftStart, "").slice(0, 10)
-                                    : ""
-                                : draftEnd
-                                  ? stamp(draftEnd, "").slice(0, 10)
-                                  : ""}
-                            readonly
-                        />
-                        <input
-                            placeholder={index === 0 ? "Start Time" : "End Time"}
-                            value={index === 0 ? startTime : endTime}
-                            oninput={(event) => {
-                                const value = event.currentTarget.value;
-                                if (index === 0) startTime = value;
-                                else endTime = value;
-                            }}
-                        />
-                    </div>
                     <div class="weekdays">
                         {#each weekdays as weekday}<span>{weekday}</span>{/each}
                     </div>
-                    <div class="grid">
+                    <div
+                        class="grid"
+                        class:spanned={Boolean(rangeStart && rangeEnd && midnight(rangeStart) !== midnight(rangeEnd))}
+                        onmouseleave={() => preview(null)}
+                    >
                         {#each days(month) as day}
                             <button
                                 type="button"
                                 class:outside={day.getMonth() !== month.getMonth()}
                                 class:today={sameDay(day, new Date())}
-                                class:chosen={(draftStart && sameDay(day, draftStart)) || (draftEnd && sameDay(day, draftEnd))}
-                                class:range={inRange(day)}
+                                class:start={Boolean(rangeStart && sameDay(day, rangeStart))}
+                                class:end={Boolean(rangeEnd && sameDay(day, rangeEnd))}
+                                class:in-range={inRange(day)}
+                                onmouseenter={() => preview(day)}
                                 onclick={() => pick(day)}
                             >
-                                {day.getDate()}
+                                <span>{day.getDate()}</span>
                             </button>
                         {/each}
                     </div>
@@ -260,17 +322,19 @@
         cursor: default;
     }
 
+    .date-range:has(.panel) {
+        z-index: 30;
+    }
+
     .panel {
         position: absolute;
-        z-index: 21;
-        top: 44px;
+        z-index: 31;
+        top: calc(100% + 8px);
         left: 0;
         display: flex;
         flex-wrap: wrap;
-        gap: 16px;
-        width: max-content;
-        max-width: calc(100vw - 280px);
-        padding: 12px 16px 16px;
+        width: 646px;
+        padding: 12px 0 8px;
         background: white;
         border: 1px solid #e4e7ed;
         border-radius: 4px;
@@ -278,7 +342,14 @@
     }
 
     section {
-        width: 292px;
+        box-sizing: border-box;
+        width: 50%;
+        flex: none;
+        padding: 0 16px 8px;
+    }
+
+    section + section {
+        border-left: 1px solid #e4e7ed;
     }
 
     .nav {
@@ -305,10 +376,31 @@
         font: inherit;
     }
 
-    .fields {
+    .time-header {
         display: flex;
+        align-items: center;
         gap: 8px;
-        margin-bottom: 8px;
+        box-sizing: border-box;
+        width: 100%;
+        margin-bottom: 12px;
+        padding: 0 16px 12px;
+        border-bottom: 1px solid #e4e7ed;
+    }
+
+    .time-header input {
+        width: 128px;
+        height: 32px;
+        padding: 0 8px;
+        border: 1px solid #dcdfe6;
+        border-radius: 4px;
+        background: white;
+        color: #606266;
+        font: inherit;
+    }
+
+    .arrow {
+        color: #a8abb2;
+        font-size: 16px;
     }
 
     .weekdays,
@@ -322,35 +414,58 @@
         color: #606266;
         font-size: 12px;
         margin-bottom: 4px;
+        border-bottom: 1px solid #ebeef5;
+        padding-bottom: 6px;
     }
 
     .grid button {
-        height: 32px;
+        height: 30px;
+        padding: 0;
         border: 0;
-        border-radius: 16px;
         background: transparent;
         color: #606266;
         cursor: pointer;
         font: inherit;
     }
 
-    .outside {
-        color: #c0c4cc;
+    .grid button span {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 24px;
+        height: 24px;
+        border-radius: 50%;
     }
 
-    .range {
+    .grid button.in-range {
         background: #f2f0f7;
-        border-radius: 0;
     }
 
-    .chosen {
+    .grid.spanned button.start {
+        background: linear-gradient(90deg, transparent 50%, #f2f0f7 50%);
+    }
+
+    .grid.spanned button.end {
+        background: linear-gradient(90deg, #f2f0f7 50%, transparent 50%);
+    }
+
+    .grid.spanned button.start.end {
+        background: transparent;
+    }
+
+    .grid button.start span,
+    .grid button.end span {
         background: #463075;
         color: white;
     }
 
-    .today:not(.chosen) {
+    .grid button.outside {
+        color: #c0c4cc;
+    }
+
+    .grid button.today:not(.start):not(.end) {
         color: #463075;
-        box-shadow: inset 0 0 0 1px #463075;
+        font-weight: 700;
     }
 
     .actions {
@@ -359,6 +474,10 @@
         align-items: center;
         gap: 12px;
         width: 100%;
+        margin-top: 4px;
+        box-sizing: border-box;
+        padding: 8px 16px 4px;
+        border-top: 1px solid #ebeef5;
     }
 
     .ok {

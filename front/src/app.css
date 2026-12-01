@@ -407,6 +407,7 @@ main [role="tab"][aria-selected="true"] {
     background: white;
     border: 1px solid #e0e0e0;
     border-radius: 8px;
+    overflow: visible;
 }
 
 .resource .filters > div {
@@ -420,8 +421,8 @@ main [role="tab"][aria-selected="true"] {
 }
 
 .resource .filters .date {
-    flex: 1.4 1 240px;
-    min-width: 220px;
+    flex: 2 1 420px;
+    min-width: 380px;
 }
 
 .resource .filters .select {
@@ -856,24 +857,38 @@ button[data-testid="save changes"] {
     top: calc(100% - 6px);
     left: 0;
     right: 0;
+    max-height: 274px;
     margin: 0;
     padding: 6px 0;
+    overflow: auto;
     list-style: none;
     background: white;
     border-radius: 4px;
     box-shadow: 0 12px 32px 4px rgba(0, 0, 0, 0.04), 0 8px 20px rgba(0, 0, 0, 0.08);
 }
 
-.resource .field-select ul::before {
+.resource .field-select.open::after {
     content: "";
     position: absolute;
-    top: -6px;
+    z-index: 6;
+    top: calc(100% - 12px);
     left: 50%;
     width: 10px;
     height: 10px;
     background: white;
     transform: translateX(-50%) rotate(45deg);
     box-shadow: -2px -2px 4px rgba(0, 0, 0, 0.03);
+}
+
+.resource .field-select.drop-up ul {
+    top: auto;
+    bottom: calc(100% - 6px);
+}
+
+.resource .field-select.drop-up.open::after {
+    top: auto;
+    bottom: calc(100% - 12px);
+    box-shadow: 2px 2px 4px rgba(0, 0, 0, 0.03);
 }
 
 .resource .field-select li button {
@@ -913,6 +928,7 @@ button[data-testid="save changes"] {
 .resource form textarea {
     height: auto;
     min-height: 96px;
+    resize: vertical;
 }
 
 .resource form .check {
@@ -925,9 +941,47 @@ button[data-testid="save changes"] {
 
 .resource .form-actions {
     display: flex;
-    justify-content: flex-end;
-    gap: 12px;
-    margin: 0 16px 24px;
+    justify-content: space-between;
+    align-items: center;
+    margin: 0 16px 40px;
+}
+
+.resource .form-actions .form-commands {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.resource .form-actions .delete {
+    width: 75px;
+    height: 32px;
+    border: 0;
+    border-radius: 8px;
+    background: #f56c6c;
+    color: white;
+    font-family: Montserrat, sans-serif;
+    font-size: 14px;
+    font-weight: 500;
+    cursor: pointer;
+}
+
+.resource .form-actions .cancel {
+    height: 32px;
+    padding: 0 16px;
+    border: 1px solid #dcdfe6;
+    border-radius: 8px;
+    background: white;
+    color: #606266;
+    font-family: Montserrat, sans-serif;
+    font-size: 14px;
+    font-weight: 500;
+    cursor: pointer;
+}
+
+.resource .form-actions button[data-testid="save changes"] {
+    height: 32px;
+    margin-top: 0;
+    padding: 0 16px;
 }
 
 .resource .back-link {

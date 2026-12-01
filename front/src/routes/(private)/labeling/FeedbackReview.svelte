@@ -118,4 +118,8 @@
         padding: 8px 12px;
         font: inherit;
     }
+
+    textarea {
+        resize: vertical;
+    }
 </style>

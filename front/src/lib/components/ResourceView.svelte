@@ -36,6 +36,8 @@
         type?: string;
         readOnly?: boolean;
         title?: string;
+        reference?: boolean;
+        multiple?: boolean;
         choices?: { value: string; label: string }[];
     }
 
@@ -55,6 +57,8 @@
         fsm_def: "/back/api/fsm/definitions/",
         knowledge_base: "/back/api/language-model/knowledge-bases/",
         theme: "/back/api/widget/themes/",
+        groups: "/back/api/people/groups/",
+        user_permissions: "/back/api/people/permissions/",
     };
 
     const LONG_FIELDS = new Set([
@@ -121,6 +125,7 @@
     let saveError = $state("");
     let deleting = $state<Item | null>(null);
     let openSelect = $state("");
+    let dropUp = $state(false);
     let searchTimer: ReturnType<typeof setTimeout> | undefined;
 
     const useCards = $derived(cardProps !== undefined && !tableMode);
@@ -206,40 +211,77 @@
         const raw = (schema?.properties ?? {}) as Record<string, Record<string, unknown>>;
         const nextProps: Record<string, SchemaProp> = {};
         for (const [name, info] of Object.entries(raw)) {
-            const ref = typeof info.$ref === "string" ? info.$ref : "";
+            const items = info.items;
+            const itemRef =
+                items && typeof items === "object" && typeof (items as { $ref?: unknown }).$ref === "string"
+                    ? String((items as { $ref: string }).$ref)
+                    : "";
+            const ref = typeof info.$ref === "string" ? info.$ref : itemRef;
             const target = ref ? schemas[ref.split("/").pop() ?? ""] : undefined;
             const enums = Array.isArray(target?.enum)
                 ? target.enum
                 : Array.isArray(info.enum)
                   ? info.enum
                   : undefined;
+            const enumerated = Array.isArray(target?.enum) || Array.isArray(info.enum);
             nextProps[name] = {
                 type: typeof info.type === "string" ? info.type : target?.type,
                 readOnly: info.readOnly === true,
                 title: typeof info.title === "string" ? info.title : undefined,
+                reference: Boolean(ref) && !enumerated && name in REF_ENDPOINTS,
+                multiple: info.type === "array" && Boolean(itemRef),
                 choices: enums?.map((value: unknown) => ({ value: String(value), label: String(value) })),
             };
         }
         properties = nextProps;
         requiredFields = Array.isArray(schema?.required) ? schema.required : [];
+        applyReferenceChoices();
     }
 
     async function loadRefs() {
         const next: Record<string, Record<string, string>> = {};
         await Promise.all(
             Object.entries(REF_ENDPOINTS).map(async ([field, endpoint]) => {
-                const response = await apiFetch(`${endpoint}?limit=100&offset=0`);
-                if (!response.ok) return;
-                const body = await response.json();
-                const results = Array.isArray(body) ? body : (body.results ?? []);
                 const map: Record<string, string> = {};
-                for (const item of results) {
-                    map[String(item.id)] = String(item.name ?? item.fsm_name ?? item.id ?? "");
+                let offset = 0;
+                while (true) {
+                    const response = await apiFetch(`${endpoint}?limit=200&offset=${offset}`);
+                    if (!response.ok) return;
+                    const body = await response.json();
+                    const results = Array.isArray(body) ? body : (body.results ?? []);
+                    for (const item of results) {
+                        map[String(item.id)] = String(item.name ?? item.fsm_name ?? item.id ?? "");
+                    }
+                    const count = Array.isArray(body) ? results.length : Number(body.count ?? results.length);
+                    offset += results.length;
+                    if (!results.length || offset >= count) break;
                 }
                 next[field] = map;
             }),
         );
         refNames = next;
+        applyReferenceChoices();
+    }
+
+    function applyReferenceChoices() {
+        let changed = false;
+        const next: Record<string, SchemaProp> = {};
+        for (const [name, prop] of Object.entries(properties)) {
+            if (!prop.reference) {
+                next[name] = prop;
+                continue;
+            }
+            const options = Object.entries(refNames[name] ?? {})
+                .map(([value, label]) => ({ value, label }))
+                .sort((left, right) => left.label.localeCompare(right.label));
+            const current = prop.choices ?? [];
+            const same =
+                current.length === options.length &&
+                options.every((option, index) => current[index]?.value === option.value && current[index]?.label === option.label);
+            next[name] = same ? prop : { ...prop, choices: options };
+            if (!same) changed = true;
+        }
+        if (changed) properties = next;
     }
 
     function startAdd() {
@@ -262,7 +304,11 @@
             const value = body[name];
             if (value === undefined || value === null) next[name] = "";
             else if (typeof value === "boolean") next[name] = value ? "true" : "false";
-            else if (typeof value === "object") next[name] = value;
+            else if (Array.isArray(value)) {
+                next[name] = value.map((entry) =>
+                    String(entry && typeof entry === "object" && "id" in entry ? entry.id : entry),
+                );
+            } else if (typeof value === "object") next[name] = value;
             else next[name] = String(value);
         }
         if (body.data && typeof body.data === "object") next.data = body.data;
@@ -281,14 +327,22 @@
                 else if (editingId) payload[name] = false;
                 continue;
             }
+            if (type === "array") {
+                const list = Array.isArray(value)
+                    ? value
+                    : typeof value === "string"
+                      ? value.split(",")
+                      : [];
+                if (!list.length && !editingId) continue;
+                payload[name] = list
+                    .map((part) => String(part).trim())
+                    .filter(Boolean)
+                    .map((part) => (/^\d+$/.test(part) ? Number(part) : part));
+                continue;
+            }
             if (value === undefined || value === "") continue;
             if (type === "integer" || type === "number") payload[name] = Number(value);
-            else if (type === "array" && typeof value === "string") {
-                payload[name] = value
-                    .split(",")
-                    .map((part) => part.trim())
-                    .filter(Boolean);
-            } else payload[name] = value;
+            else payload[name] = value;
         }
         if (themeField && form.data && typeof form.data === "object") payload.data = form.data;
         const response = await apiFetch(editingId ? `${apiUrl}${editingId}/` : apiUrl, {
@@ -308,7 +362,11 @@
         if (!deleting?.id) return;
         const response = await apiFetch(`${apiUrl}${deleting.id}/`, { method: "DELETE" });
         deleting = null;
-        if (response.ok) await loadList();
+        if (response.ok) {
+            mode = "list";
+            editingId = null;
+            await loadList();
+        }
     }
 
     function onSearch(field: string, value: string) {
@@ -336,6 +394,41 @@
 
     function choicesOf(name: string): { value: string; label: string }[] {
         return properties[name]?.choices ?? [];
+    }
+
+    function selectedValues(name: string): string[] {
+        const value = form[name];
+        if (Array.isArray(value)) return value.map(String);
+        if (value === undefined || value === null || value === "") return [];
+        return [String(value)];
+    }
+
+    function selectedLabel(name: string): string {
+        return selectedValues(name)
+            .map((value) => choicesOf(name).find((choice) => choice.value === value)?.label ?? value)
+            .join(", ");
+    }
+
+    function openField(name: string, target: HTMLElement) {
+        if (openSelect === name) {
+            openSelect = "";
+            return;
+        }
+        const rect = target.getBoundingClientRect();
+        dropUp = rect.bottom + 280 > window.innerHeight;
+        openSelect = name;
+    }
+
+    function choose(name: string, choiceValue: string) {
+        if (properties[name]?.multiple) {
+            const current = selectedValues(name);
+            form[name] = current.includes(choiceValue)
+                ? current.filter((value) => value !== choiceValue)
+                : [...current, choiceValue];
+            return;
+        }
+        form[name] = choiceValue;
+        openSelect = "";
     }
 
     function isLong(name: string): boolean {
@@ -607,7 +700,7 @@
                             {#if choicesOf(name).length}
                                 <div class="field-block">
                                     <span class="field-name">{translate($lang, name)}{#if isRequired(name)}<span class="req">*</span>{/if}</span>
-                                    <div class="field-select" class:open={openSelect === name}>
+                                    <div class="field-select" class:open={openSelect === name} class:drop-up={dropUp}>
                                         <button
                                             type="button"
                                             data-testid={name}
@@ -615,10 +708,10 @@
                                             aria-expanded={openSelect === name}
                                             onclick={(event) => {
                                                 event.stopPropagation();
-                                                openSelect = openSelect === name ? "" : name;
+                                                openField(name, event.currentTarget);
                                             }}
                                         >
-                                            <span>{fieldValue(name)}</span>
+                                            <span>{selectedLabel(name)}</span>
                                             <span class="chevron"></span>
                                         </button>
                                         {#if openSelect === name}
@@ -628,11 +721,10 @@
                                                         <button
                                                             type="button"
                                                             role="option"
-                                                            aria-selected={fieldValue(name) === choice.value}
+                                                            aria-selected={selectedValues(name).includes(choice.value)}
                                                             onclick={(event) => {
                                                                 event.stopPropagation();
-                                                                form[name] = choice.value;
-                                                                openSelect = "";
+                                                                choose(name, choice.value);
                                                             }}
                                                         >{choice.label}</button>
                                                     </li>
@@ -676,7 +768,7 @@
                         {#if choicesOf(name).length}
                                 <div class="field-block">
                                     <span class="field-name">{translate($lang, name)}{#if isRequired(name)}<span class="req">*</span>{/if}</span>
-                                    <div class="field-select" class:open={openSelect === name}>
+                                    <div class="field-select" class:open={openSelect === name} class:drop-up={dropUp}>
                                         <button
                                             type="button"
                                             data-testid={name}
@@ -684,10 +776,10 @@
                                             aria-expanded={openSelect === name}
                                             onclick={(event) => {
                                                 event.stopPropagation();
-                                                openSelect = openSelect === name ? "" : name;
+                                                openField(name, event.currentTarget);
                                             }}
                                         >
-                                            <span>{fieldValue(name)}</span>
+                                            <span>{selectedLabel(name)}</span>
                                             <span class="chevron"></span>
                                         </button>
                                         {#if openSelect === name}
@@ -697,11 +789,10 @@
                                                         <button
                                                             type="button"
                                                             role="option"
-                                                            aria-selected={fieldValue(name) === choice.value}
+                                                            aria-selected={selectedValues(name).includes(choice.value)}
                                                             onclick={(event) => {
                                                                 event.stopPropagation();
-                                                                form[name] = choice.value;
-                                                                openSelect = "";
+                                                                choose(name, choice.value);
                                                             }}
                                                         >{choice.label}</button>
                                                     </li>
@@ -744,7 +835,17 @@
             {/if}
             {#if saveError}<p>{saveError}</p>{/if}
             <div class="form-actions">
-                <button type="submit" data-testid="save changes">Save changes</button>
+                {#if editingId}
+                    <button type="button" class="delete" onclick={() => (deleting = { id: editingId })}>
+                        {translate($lang, "delete")}
+                    </button>
+                {:else}
+                    <span></span>
+                {/if}
+                <div class="form-commands">
+                    <button type="button" class="cancel" onclick={() => (mode = "list")}>Cancel</button>
+                    <button type="submit" data-testid="save changes">Save changes</button>
+                </div>
             </div>
         </form>
     {/if}

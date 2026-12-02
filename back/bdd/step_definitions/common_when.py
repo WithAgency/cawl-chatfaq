@@ -1,6 +1,6 @@
 """Actions shared by the browser scenarios."""
 
-from playwright.sync_api import Page
+from playwright.sync_api import Page, expect
 from pytest_bdd import parsers, when
 
 from .utils import fill_testid
@@ -25,6 +25,35 @@ def choose(testid: str, page: Page):
 @when(parsers.cfparse('I open the "{name}" tab'))
 def open_tab(name: str, page: Page):
     page.get_by_role("tab", name=name).click()
+
+
+@when(parsers.cfparse('I open the "{field}" calendar'))
+def open_calendar(field: str, page: Page):
+    # The screenshot step resizes the viewport. Doing it first keeps the
+    # popper from sliding between the click and the capture.
+    page.set_viewport_size({"width": 1280, "height": 720})
+    editor = page.get_by_test_id(f"filter {field}").locator(".date-range .trigger")
+    editor.scroll_into_view_if_needed()
+    editor.click()
+    panel = page.locator(".date-range .panel").first
+    expect(panel).to_be_visible()
+    # The panel can shift once after opening. A still box is the one the
+    # screenshot will see.
+    page.wait_for_timeout(500)
+    page.wait_for_function(
+        """() => {
+            const node = document.querySelector('.date-range .panel');
+            if (!node) return false;
+            const box = node.getBoundingClientRect();
+            if (box.width < 100 || box.height < 100) return false;
+            const current = [
+                box.x, box.y, box.width, box.height, window.scrollY,
+            ].join(',');
+            const settled = window.__calendarBox === current;
+            window.__calendarBox = current;
+            return settled;
+        }"""
+    )
 
 
 @when(parsers.cfparse('I choose the language "{code}"'))

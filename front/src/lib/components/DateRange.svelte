@@ -209,14 +209,14 @@
                 <input readonly bind:value={startDateText} placeholder={startPlaceholder} />
                 <input
                     bind:value={startTime}
-                    placeholder="00:00:00"
+                    placeholder="Start Time"
                     oninput={() => emitSelection()}
                 />
                 <span class="arrow" aria-hidden="true">›</span>
                 <input readonly bind:value={endDateText} placeholder={endPlaceholder} />
                 <input
                     bind:value={endTime}
-                    placeholder="00:00:00"
+                    placeholder="End Time"
                     oninput={() => emitSelection()}
                 />
             </div>

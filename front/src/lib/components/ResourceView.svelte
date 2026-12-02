@@ -489,7 +489,7 @@
     {#if filters.length}
         <div class="filters">
             {#each filters as filter}
-                <div class={filter.type} data-testid={`filter ${filter.placeholder}`}>
+                <div class={filter.type} data-testid={`filter ${filter.type === "date" ? filter.field : filter.placeholder}`}>
                     {#if filter.type === "search"}
                         <input
                             data-testid={`search ${filter.placeholder}`}
@@ -643,6 +643,11 @@
                     </thead>
                 {/if}
                 <tbody>
+                    {#if items.length === 0}
+                        <tr class="empty-row">
+                            <td colspan={Math.max(columns.length, 1) + (onOpen ? 1 : !readOnly ? 2 : 0)}>No Data</td>
+                        </tr>
+                    {/if}
                     {#each items as item}
                         <tr>
                             {#each columns as column}
@@ -754,6 +759,7 @@
                                     <input
                                         data-testid={name}
                                         type={inputType(name)}
+                                        placeholder={name === "password" ? "Please input password" : undefined}
                                         value={fieldValue(name)}
                                         oninput={(event) => (form[name] = event.currentTarget.value)}
                                     />
@@ -822,6 +828,7 @@
                                 <input
                                     data-testid={name}
                                     type={inputType(name)}
+                                    placeholder={name === "password" ? "Please input password" : undefined}
                                     value={fieldValue(name)}
                                     oninput={(event) => (form[name] = event.currentTarget.value)}
                                 />

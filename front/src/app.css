@@ -411,23 +411,26 @@ main [role="tab"][aria-selected="true"] {
 }
 
 .resource .filters > div {
-    flex: 1 1 160px;
-    min-width: 140px;
+    flex: 1 1 0;
+    min-width: 0;
 }
 
-.resource .filters .search {
-    flex: 1 1 180px;
-    min-width: 160px;
+.resource .filters .search,
+.resource .filters .select {
+    flex: 1 1 0;
+    min-width: 0;
+    max-width: 180px;
 }
 
 .resource .filters .date {
-    flex: 2 1 420px;
-    min-width: 380px;
+    flex: 2.4 1 0;
+    min-width: 0;
 }
 
-.resource .filters .select {
-    flex: 1 1 160px;
-    min-width: 140px;
+.resource .filters .date:only-child {
+    flex: 1 1 100%;
+    max-width: none;
+    min-width: 0;
 }
 
 .resource .filters .date-range .panel input {
@@ -439,8 +442,8 @@ main [role="tab"][aria-selected="true"] {
 }
 
 .resource .filters .bool {
-    flex: 0 0 auto;
-    min-width: max-content;
+    flex: 1 0 100%;
+    min-width: 0;
 }
 
 .resource .filters .bool label {
@@ -464,6 +467,7 @@ main [role="tab"][aria-selected="true"] {
 }
 
 .resource .filters select {
+    overflow: hidden;
     text-overflow: ellipsis;
 }
 
@@ -543,8 +547,13 @@ main [role="tab"][aria-selected="true"] {
 
 .resource .cards {
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(100px, 25%));
+    grid-template-columns: repeat(auto-fill, minmax(0, 25%));
     width: 100%;
+}
+
+.resource .card-wrapper,
+.resource .box-card-add {
+    min-width: 0;
 }
 
 .resource .card-wrapper {
@@ -561,6 +570,8 @@ main [role="tab"][aria-selected="true"] {
 .resource .card-hit {
     display: block;
     width: 100%;
+    min-width: 0;
+    overflow: hidden;
     border: 0;
     background: transparent;
     text-align: left;
@@ -630,6 +641,11 @@ main [role="tab"][aria-selected="true"] {
     cursor: pointer;
 }
 
+.resource .commands button.command-delete {
+    background: currentColor;
+    text-decoration: none;
+}
+
 .resource .extra-action {
     width: 100%;
     margin-top: 8px;
@@ -645,6 +661,9 @@ main [role="tab"][aria-selected="true"] {
 }
 
 .resource .box-card-add {
+    display: flex;
+    height: 100%;
+    box-sizing: border-box;
     padding: 16px;
     color: #463075;
     background: transparent;
@@ -655,12 +674,14 @@ main [role="tab"][aria-selected="true"] {
 
 .resource .box-card-add span {
     display: flex;
+    flex: 1;
     flex-direction: column;
     align-items: center;
     justify-content: center;
     gap: 17px;
-    height: 100%;
-    min-height: 180px;
+    width: 100%;
+    min-height: 0;
+    box-sizing: border-box;
     border: 1px dashed #463075;
     border-radius: 10px;
     padding: 30px 8px;
@@ -708,6 +729,14 @@ main [role="tab"][aria-selected="true"] {
     color: #463075;
     border-bottom: 1px solid #dfdaea;
     white-space: normal;
+}
+
+.resource .empty-row td {
+    padding: 32px 12px;
+    border-bottom: 0;
+    color: #909399;
+    font-weight: 400;
+    text-align: center;
 }
 
 .resource .col-edit,
@@ -1096,6 +1125,120 @@ button[data-testid="save changes"] {
     margin: 0 0 16px;
     font-size: 18px;
     font-weight: 700;
+}
+
+.theme-section .light-dark-switch {
+    float: right;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin: 0;
+    color: #606266;
+    font-size: 14px;
+    font-weight: 400;
+}
+
+.resource form .light-dark-switch button {
+    position: relative;
+    width: 40px;
+    height: 20px;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    border-radius: 10px;
+    background: #dcdfe6;
+    cursor: pointer;
+}
+
+.resource form .light-dark-switch button span {
+    position: absolute;
+    top: 2px;
+    left: 2px;
+    width: 16px;
+    height: 16px;
+    border-radius: 50%;
+    background: white;
+    transition: left 0.15s;
+}
+
+.resource form .light-dark-switch button[aria-checked="true"] {
+    background: #463075;
+}
+
+.resource form .light-dark-switch button[aria-checked="true"] span {
+    left: 22px;
+}
+
+.theme-section .font-field,
+.theme-section .color-field,
+.theme-section .gradient-stop {
+    display: flex;
+    align-items: center;
+    margin-top: 6px;
+    font-weight: 400;
+}
+
+.theme-section .font-field .preview {
+    display: flex;
+    flex: none;
+    align-items: center;
+    justify-content: center;
+    width: 64px;
+    height: 64px;
+    margin-right: 24px;
+    overflow: hidden;
+    border: 1px dotted #dfdaea66;
+    border-radius: 10px;
+    background: #dfdaea;
+}
+
+.resource form .font-field input {
+    flex: 1;
+    width: auto;
+    margin-top: 0;
+}
+
+.resource form .color-field input[type="text"],
+.resource form .gradient-stop input[type="text"] {
+    flex: none;
+    width: 110px;
+    margin-top: 0;
+}
+
+.resource form .theme-section input[type="color"] {
+    flex: none;
+    width: 40px;
+    height: 40px;
+    margin: 0 16px 0 0;
+    padding: 2px;
+    border: 1px solid #dcdfe6;
+    border-radius: 10px;
+    background: white;
+}
+
+.theme-section .gradient-field {
+    display: block;
+    margin-top: 6px;
+}
+
+.theme-section .gradient-stop + .gradient-stop {
+    margin-top: 8px;
+}
+
+.theme-section .gradient-preview {
+    display: flex;
+    align-items: center;
+    margin-top: 8px;
+    color: #545a64;
+    font-weight: 400;
+}
+
+.theme-section .gradient-preview .swatch {
+    width: 40px;
+    height: 40px;
+    margin-right: 16px;
+    border: 1px solid #dcdfe6;
+    border-radius: 10px;
 }
 
 .theme-row {

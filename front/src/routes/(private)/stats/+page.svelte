@@ -71,7 +71,7 @@
     <div class="text-explanation">{@html translate($lang, "statsexplanation")}</div>
     <div class="filters resource">
         <div class="filters">
-            <div class="date" data-testid={`filter ${translate($lang, "created_date")}`}>
+            <div class="date" data-testid="filter created_date">
                 <DateRange
                     {start}
                     {end}

@@ -1254,3 +1254,54 @@ button[data-testid="save changes"] {
     border: 0;
     background: transparent;
 }
+
+.is-pending {
+    position: relative;
+    min-height: calc(100vh - 220px);
+}
+
+.loading-mask {
+    position: absolute;
+    inset: 0;
+    z-index: 30;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: rgba(242, 240, 247, 0.8);
+}
+
+.loading-spinner {
+    width: 42px;
+    height: 42px;
+    animation: loading-rotate 2s linear infinite;
+}
+
+.loading-spinner circle {
+    stroke: #463075;
+    stroke-width: 2;
+    stroke-linecap: round;
+    animation: loading-dash 1.5s ease-in-out infinite;
+}
+
+@keyframes loading-rotate {
+    to {
+        transform: rotate(360deg);
+    }
+}
+
+@keyframes loading-dash {
+    0% {
+        stroke-dasharray: 1, 200;
+        stroke-dashoffset: 0;
+    }
+
+    50% {
+        stroke-dasharray: 90, 150;
+        stroke-dashoffset: -40;
+    }
+
+    100% {
+        stroke-dasharray: 90, 150;
+        stroke-dashoffset: -120;
+    }
+}

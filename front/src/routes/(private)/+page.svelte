@@ -1,6 +1,7 @@
 <script lang="ts">
     import { goto } from "$app/navigation";
     import { onMount } from "svelte";
+    import Loader from "$lib/components/Loader.svelte";
     import { lang, translate } from "$lib/i18n";
     import { apiFetch } from "$lib/api-fetch";
 
@@ -11,6 +12,7 @@
     let retrievers = $state<Array<Record<string, unknown>>>([]);
     let names = $state<Record<string, Record<string, string>>>({});
     let deleting = $state<{ id: unknown; url: string } | null>(null);
+    let ready = $state(false);
 
     function formatDate(value: unknown): string {
         if (typeof value !== "string" || !value) return "";
@@ -48,18 +50,22 @@
     }
 
     async function load() {
-        const requests = [
-            apiFetch("/back/api/language-model/llm-configs/?limit=50&offset=0"),
-            apiFetch("/back/api/widget/widgets/?limit=50&offset=0"),
-            apiFetch("/back/api/broker/sdks/?limit=50&offset=0"),
-        ];
-        if (data.useRay) requests.push(apiFetch("/back/api/language-model/retriever-configs/?limit=50&offset=0"));
-        const [llmResponse, widgetResponse, sdkResponse, retrieverResponse] = await Promise.all(requests);
-        llms = llmResponse.ok ? ((await llmResponse.json()).results ?? []) : [];
-        widgets = widgetResponse.ok ? ((await widgetResponse.json()).results ?? []) : [];
-        sdks = sdkResponse.ok ? ((await sdkResponse.json()).results ?? []) : [];
-        retrievers = retrieverResponse?.ok ? ((await retrieverResponse.json()).results ?? []) : [];
-        await loadNames();
+        try {
+            const requests = [
+                apiFetch("/back/api/language-model/llm-configs/?limit=50&offset=0"),
+                apiFetch("/back/api/widget/widgets/?limit=50&offset=0"),
+                apiFetch("/back/api/broker/sdks/?limit=50&offset=0"),
+            ];
+            if (data.useRay) requests.push(apiFetch("/back/api/language-model/retriever-configs/?limit=50&offset=0"));
+            const [llmResponse, widgetResponse, sdkResponse, retrieverResponse] = await Promise.all(requests);
+            llms = llmResponse.ok ? ((await llmResponse.json()).results ?? []) : [];
+            widgets = widgetResponse.ok ? ((await widgetResponse.json()).results ?? []) : [];
+            sdks = sdkResponse.ok ? ((await sdkResponse.json()).results ?? []) : [];
+            retrievers = retrieverResponse?.ok ? ((await retrieverResponse.json()).results ?? []) : [];
+            await loadNames();
+        } finally {
+            ready = true;
+        }
     }
 
     async function toggle(item: Record<string, unknown>, apiUrl: string) {
@@ -96,7 +102,10 @@
 
 <h1>{translate($lang, "welcome", { name: data.user?.first_name ?? "" })}</h1>
 
-<div class="dashboard-body">
+<div class="dashboard-body" class:is-pending={!ready}>
+    {#if !ready}
+        <Loader />
+    {:else}
     <div class="text-explanation">{@html translate($lang, "dashboardexplanation")}</div>
 
     <h2 class="section-title">{translate($lang, "fsms")}</h2>
@@ -230,6 +239,7 @@
             {/each}
         {/if}
     </div>
+    {/if}
 </div>
 
 {#if deleting}

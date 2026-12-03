@@ -1,6 +1,7 @@
 <script lang="ts">
     import { onMount } from "svelte";
     import Icon from "$lib/components/Icon.svelte";
+    import Loader from "$lib/components/Loader.svelte";
     import { lang, translate } from "$lib/i18n";
     import { apiFetch } from "$lib/api-fetch";
     import FeedbackReview from "./FeedbackReview.svelte";
@@ -61,6 +62,7 @@
     let selectedId = $state<string | null>(null);
     let tab = $state("knowledge-items");
     let saving = $state(false);
+    let ready = $state(false);
     let neighbors = $state<{ previous?: Conversation; next?: Conversation }>({});
 
     const messages = $derived(
@@ -97,26 +99,30 @@
     }
 
     async function load(conversationId: string) {
-        const [conversationResponse, progressResponse, listResponse] = await Promise.all([
-            apiFetch(`/back/api/broker/conversations/${conversationId}/`),
-            apiFetch(`/back/api/broker/conversations/${conversationId}/review_progress/`),
-            apiFetch("/back/api/broker/conversations/?limit=50&offset=0"),
-        ]);
-        if (conversationResponse.ok) {
-            conversation = await conversationResponse.json();
-            const first = (conversation.msgs_chain ?? []).find(
-                (message) => message.sender?.type === "bot" && message.stack?.length,
-            );
-            selectedId = first?.id ?? conversation.msgs_chain?.[0]?.id ?? null;
-        }
-        if (progressResponse.ok) progress = await progressResponse.json();
-        if (listResponse.ok) {
-            const results: Conversation[] = (await listResponse.json()).results ?? [];
-            const index = results.findIndex((item) => item.id === conversationId);
-            neighbors = {
-                previous: index > 0 ? results[index - 1] : undefined,
-                next: index >= 0 && index < results.length - 1 ? results[index + 1] : undefined,
-            };
+        try {
+            const [conversationResponse, progressResponse, listResponse] = await Promise.all([
+                apiFetch(`/back/api/broker/conversations/${conversationId}/`),
+                apiFetch(`/back/api/broker/conversations/${conversationId}/review_progress/`),
+                apiFetch("/back/api/broker/conversations/?limit=50&offset=0"),
+            ]);
+            if (conversationResponse.ok) {
+                conversation = await conversationResponse.json();
+                const first = (conversation.msgs_chain ?? []).find(
+                    (message) => message.sender?.type === "bot" && message.stack?.length,
+                );
+                selectedId = first?.id ?? conversation.msgs_chain?.[0]?.id ?? null;
+            }
+            if (progressResponse.ok) progress = await progressResponse.json();
+            if (listResponse.ok) {
+                const results: Conversation[] = (await listResponse.json()).results ?? [];
+                const index = results.findIndex((item) => item.id === conversationId);
+                neighbors = {
+                    previous: index > 0 ? results[index - 1] : undefined,
+                    next: index >= 0 && index < results.length - 1 ? results[index + 1] : undefined,
+                };
+            }
+        } finally {
+            ready = true;
         }
     }
 
@@ -132,7 +138,10 @@
     });
 </script>
 
-<div class="tool">
+<div class="tool" class:is-pending={!ready}>
+    {#if !ready}
+        <Loader />
+    {:else}
     <div class="toolbar">
         <button type="button" data-testid="back" onclick={onexit}>
             <Icon name="arrow-left" size={14} />
@@ -221,6 +230,7 @@
             <Icon name="arrow-right" size={14} />
         </button>
     </div>
+    {/if}
 </div>
 
 <style>

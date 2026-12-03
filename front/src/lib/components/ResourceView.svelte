@@ -1,6 +1,7 @@
 <script lang="ts">
     import { onMount } from "svelte";
     import DateRange from "$lib/components/DateRange.svelte";
+    import Loader from "$lib/components/Loader.svelte";
     import ThemeFields from "$lib/components/ThemeFields.svelte";
     import { countLabel, lang, translate } from "$lib/i18n";
     import { apiFetch } from "$lib/api-fetch";
@@ -113,6 +114,8 @@
 
     let items = $state<Item[]>([]);
     let total = $state(0);
+    let listReady = $state(false);
+    let loadToken = 0;
     let mode = $state<"list" | "write">("list");
     let tableMode = $state(false);
     let editingId = $state<string | null>(null);
@@ -169,30 +172,41 @@
     }
 
     async function loadList() {
-        const params = new URLSearchParams({ limit: "50", offset: "0" });
-        for (const [key, value] of Object.entries(query)) {
-            if (value) params.set(key, value);
-        }
-        for (const filter of filters) {
-            if (filter.type === "date") {
-                const start = searchValues[`${filter.field}__gte`];
-                const end = searchValues[`${filter.field}__lte`];
-                if (start) params.set(`${filter.field}__gte`, start);
-                if (end) params.set(`${filter.field}__lte`, end);
-                continue;
+        const token = ++loadToken;
+        try {
+            const params = new URLSearchParams({ limit: "50", offset: "0" });
+            for (const [key, value] of Object.entries(query)) {
+                if (value) params.set(key, value);
             }
-            const value = searchValues[filter.field];
-            if (value) params.set(filter.field, value);
-        }
-        const response = await apiFetch(`${apiUrl}?${params}`);
-        if (!response.ok) {
+            for (const filter of filters) {
+                if (filter.type === "date") {
+                    const start = searchValues[`${filter.field}__gte`];
+                    const end = searchValues[`${filter.field}__lte`];
+                    if (start) params.set(`${filter.field}__gte`, start);
+                    if (end) params.set(`${filter.field}__lte`, end);
+                    continue;
+                }
+                const value = searchValues[filter.field];
+                if (value) params.set(filter.field, value);
+            }
+            const response = await apiFetch(`${apiUrl}?${params}`);
+            if (token !== loadToken) return;
+            if (!response.ok) {
+                items = [];
+                total = 0;
+                return;
+            }
+            const body = await response.json();
+            if (token !== loadToken) return;
+            items = Array.isArray(body) ? body : (body.results ?? []);
+            total = Array.isArray(body) ? items.length : (body.count ?? items.length);
+        } catch {
+            if (token !== loadToken) return;
             items = [];
             total = 0;
-            return;
+        } finally {
+            if (token === loadToken) listReady = true;
         }
-        const body = await response.json();
-        items = Array.isArray(body) ? body : (body.results ?? []);
-        total = Array.isArray(body) ? items.length : (body.count ?? items.length);
     }
 
     async function loadSchema() {
@@ -482,7 +496,7 @@
     });
 </script>
 
-<div class="resource">
+<div class="resource" class:is-pending={!listReady && mode === "list"}>
     {#if explanation}
         <div class="text-explanation">{@html explanation}</div>
     {/if}
@@ -540,6 +554,7 @@
     {/if}
 
     {#if mode === "list"}
+        {#if listReady}
         <div class="section-header">
             <div class="item-count">{countText}</div>
             <div class="header-actions">
@@ -687,6 +702,9 @@
             {/if}
         {/if}
         <div class="total">Total: {total}</div>
+        {:else}
+            <Loader />
+        {/if}
     {:else}
         <button type="button" class="back-link" data-testid="back" onclick={() => (mode = "list")}>
             ‹ {translate($lang, "back")}

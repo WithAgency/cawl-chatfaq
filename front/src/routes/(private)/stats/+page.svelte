@@ -1,6 +1,7 @@
 <script lang="ts">
     import { onMount } from "svelte";
     import DateRange from "$lib/components/DateRange.svelte";
+    import Loader from "$lib/components/Loader.svelte";
     import { lang, translate } from "$lib/i18n";
     import { apiFetch } from "$lib/api-fetch";
 
@@ -21,6 +22,7 @@
     }
 
     let stats = $state<Stats | null>(null);
+    let ready = $state(false);
     let start = $state("");
     let end = $state("");
 
@@ -56,18 +58,22 @@
     ];
 
     async function load() {
-        const params = new URLSearchParams();
-        if (start) params.set("min_date", start.slice(0, 10));
-        if (end) params.set("max_date", end.slice(0, 10));
-        const response = await apiFetch(`/back/api/broker/stats/${params.size ? `?${params}` : ""}`);
-        stats = response.ok ? await response.json() : {};
+        try {
+            const params = new URLSearchParams();
+            if (start) params.set("min_date", start.slice(0, 10));
+            if (end) params.set("max_date", end.slice(0, 10));
+            const response = await apiFetch(`/back/api/broker/stats/${params.size ? `?${params}` : ""}`);
+            stats = response.ok ? await response.json() : {};
+        } finally {
+            ready = true;
+        }
     }
 
     onMount(load);
 </script>
 
 <h1>{translate($lang, "stats")}</h1>
-<div class="stats-body">
+<div class="stats-body" class:is-pending={!ready}>
     <div class="text-explanation">{@html translate($lang, "statsexplanation")}</div>
     <div class="filters resource">
         <div class="filters">
@@ -87,7 +93,9 @@
             </div>
         </div>
     </div>
-    {#if stats}
+    {#if !ready}
+        <Loader />
+    {:else if stats}
         {#each groups as group}
             <div class="stat-section">{translate($lang, group.title)}</div>
             <div class="stat-grid">

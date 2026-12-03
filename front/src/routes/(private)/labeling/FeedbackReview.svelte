@@ -1,38 +1,76 @@
 <script lang="ts">
+    import { lang, translate } from "$lib/i18n";
     import { apiFetch } from "$lib/api-fetch";
-    let { messageId }: { messageId: string } = $props();
+
+    let { messageId, onsave }: { messageId: string; onsave?: (saving: boolean) => void } = $props();
 
     let reviewId = $state<string | null>(null);
     let score = $state<number | null>(null);
     let kind = $state("");
     let message = $state("");
+    let notice = $state<"success" | "error" | "">("");
+    let loadToken = 0;
+    let pendingLoad: Promise<void> | null = null;
+    let noticeTimer: ReturnType<typeof setTimeout> | undefined;
     let timer: ReturnType<typeof setTimeout> | undefined;
 
-    async function load() {
-        const response = await apiFetch(`/back/api/broker/admin-review/?message=${messageId}&limit=1`);
-        if (!response.ok) return;
-        const review = (await response.json()).results?.[0];
-        reviewId = review?.id ?? null;
-        score = review?.gen_review_val ?? null;
-        kind = review?.gen_review_type ?? "";
-        message = review?.gen_review_msg ?? "";
+    function showNotice(next: "success" | "error") {
+        notice = next;
+        clearTimeout(noticeTimer);
+        noticeTimer = setTimeout(() => {
+            notice = "";
+        }, 4500);
+    }
+
+    function load() {
+        const token = ++loadToken;
+        const requested = messageId;
+        const run = (async () => {
+            const response = await apiFetch(`/back/api/broker/admin-review/?message=${requested}&limit=1`);
+            if (!response.ok || token !== loadToken) return;
+            const review = (await response.json()).results?.[0];
+            if (token !== loadToken) return;
+            reviewId = review?.id ?? null;
+            score = review?.gen_review_val ?? null;
+            kind = review?.gen_review_type ?? "";
+            message = review?.gen_review_msg ?? "";
+        })();
+        pendingLoad = run;
+        return run;
     }
 
     async function save() {
+        const sentScore = score;
+        const sentKind = kind;
+        const sentMessage = message;
+        if (pendingLoad) await pendingLoad;
+        score = sentScore;
+        kind = sentKind;
+        message = sentMessage;
+        onsave?.(true);
         const payload = {
             message: messageId,
-            gen_review_val: score,
-            gen_review_type: kind || null,
-            gen_review_msg: message,
+            gen_review_val: sentScore,
+            gen_review_type: sentKind || null,
+            gen_review_msg: sentMessage,
         };
-        const response = await apiFetch(reviewId ? `/back/api/broker/admin-review/${reviewId}/` : "/back/api/broker/admin-review/", {
-            method: reviewId ? "PATCH" : "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify(payload),
-        });
-        if (response.ok && !reviewId) {
+        try {
+            const response = await apiFetch(reviewId ? `/back/api/broker/admin-review/${reviewId}/` : "/back/api/broker/admin-review/", {
+                method: reviewId ? "PATCH" : "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify(payload),
+            });
+            if (!response.ok) {
+                showNotice("error");
+                return;
+            }
             const body = await response.json();
             reviewId = body.id ?? reviewId;
+            showNotice("success");
+        } catch {
+            showNotice("error");
+        } finally {
+            onsave?.(false);
         }
     }
 
@@ -73,6 +111,17 @@
         }}
     ></textarea>
 </div>
+
+{#if notice}
+    <div class="notice" class:error={notice === "error"} role="status">
+        <span class="mark" aria-hidden="true">{notice === "success" ? "✓" : "!"}</span>
+        <div>
+            <strong>{notice === "success" ? "Success" : "Error"}</strong>
+            <p>{translate($lang, notice === "success" ? "actionsuccess" : "failedaction")}</p>
+        </div>
+        <button type="button" aria-label="Close" onclick={() => (notice = "")}>×</button>
+    </div>
+{/if}
 
 <style>
     h2 {
@@ -121,5 +170,60 @@
 
     textarea {
         resize: vertical;
+    }
+
+    .notice {
+        position: fixed;
+        z-index: 40;
+        top: 16px;
+        right: 16px;
+        display: flex;
+        align-items: flex-start;
+        gap: 12px;
+        width: 330px;
+        padding: 14px 26px 14px 13px;
+        border-radius: 8px;
+        background: white;
+        box-shadow: 0 2px 12px rgba(0, 0, 0, 0.12);
+    }
+
+    .notice strong {
+        display: block;
+        color: #020c1c;
+        font-size: 16px;
+        font-weight: 700;
+    }
+
+    .notice p {
+        margin: 6px 0 0;
+        color: #606266;
+        font-size: 14px;
+    }
+
+    .mark {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 24px;
+        height: 24px;
+        border-radius: 50%;
+        background: #67c23a;
+        color: white;
+        font-weight: 700;
+    }
+
+    .notice.error .mark {
+        background: #f56c6c;
+    }
+
+    .notice button {
+        position: absolute;
+        top: 12px;
+        right: 12px;
+        border: 0;
+        background: transparent;
+        color: #909399;
+        font-size: 16px;
+        cursor: pointer;
     }
 </style>

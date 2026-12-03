@@ -60,6 +60,7 @@
     let progress = $state({ progress: 0, total: 0 });
     let selectedId = $state<string | null>(null);
     let tab = $state("knowledge-items");
+    let saving = $state(false);
     let neighbors = $state<{ previous?: Conversation; next?: Conversation }>({});
 
     const messages = $derived(
@@ -138,7 +139,11 @@
             {translate($lang, "back")}
         </button>
         <div class="status">
-            <span><Icon name="check" size={14} /> {translate($lang, "saved")}</span>
+            {#if saving}
+                <span>{translate($lang, "saving...")}</span>
+            {:else}
+                <span><Icon name="check" size={14} /> {translate($lang, "saved")}</span>
+            {/if}
             <span>{progress.progress}/{progress.total} {translate($lang, "items")}</span>
         </div>
     </div>
@@ -188,7 +193,19 @@
             {:else if tab === "knowledge-items"}
                 <KnowledgeReview messageId={selectedMessage.id} references={referencesOf(selectedMessage)} />
             {:else if tab === "give-feedback"}
-                <FeedbackReview messageId={selectedMessage.id} />
+                <FeedbackReview
+                    messageId={selectedMessage.id}
+                    onsave={async (active) => {
+                        saving = active;
+                        if (active) return;
+                        const [conversationResponse, progressResponse] = await Promise.all([
+                            apiFetch(`/back/api/broker/conversations/${id}/`),
+                            apiFetch(`/back/api/broker/conversations/${id}/review_progress/`),
+                        ]);
+                        if (conversationResponse.ok) conversation = await conversationResponse.json();
+                        if (progressResponse.ok) progress = await progressResponse.json();
+                    }}
+                />
             {:else}
                 <UserFeedbackPanel messageId={selectedMessage.id} />
             {/if}

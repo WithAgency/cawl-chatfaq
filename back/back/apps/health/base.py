@@ -133,7 +133,6 @@ class DjangoHealthCheckWrapper(HealthCheck, ABC):
         import timeit
 
         from asgiref.sync import async_to_sync
-
         from health_check.exceptions import HealthCheckException
 
         start = timeit.default_timer()

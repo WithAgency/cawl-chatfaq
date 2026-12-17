@@ -6,6 +6,8 @@ from typing import Awaitable, Callable, Dict, List, Optional, Union
 
 from channels.db import database_sync_to_async
 from channels.generic.websocket import AsyncJsonWebsocketConsumer
+from chat_rag.llms import load_llm
+from chat_rag.llms.types import Content, Message, ToolResult, ToolUse
 from django.contrib.auth.models import AnonymousUser
 from ray.serve import get_deployment_handle
 
@@ -17,6 +19,7 @@ from back.apps.broker.serializers.rpc import (
     RPCResponseSerializer,
     RPCRetrieverRequestSerializer,
 )
+from back.apps.health.models import Event
 from back.apps.language_model.models import (
     KnowledgeItem,
     LLMConfig,
@@ -27,10 +30,6 @@ from back.apps.language_model.models.enums import LLMChoices
 from back.config import settings
 from back.utils import WSStatusCodes
 from back.utils.custom_channels import CustomAsyncConsumer
-from chat_rag.llms import load_llm
-from chat_rag.llms.types import Content, Message, ToolResult, ToolUse
-
-from back.apps.health.models import Event
 
 logger = getLogger(__name__)
 
@@ -56,18 +55,24 @@ def convert_message_to_openai_format(message: Message) -> dict:
             if content_block.type == "text" and content_block.text:
                 text_parts.append(content_block.text)
             elif content_block.type == "tool_use" and content_block.tool_use:
-                tool_calls.append({
-                    "id": content_block.tool_use.id,
-                    "type": "function",
-                    "function": {
-                        "name": content_block.tool_use.name,
-                        "arguments": json.dumps(content_block.tool_use.args) if content_block.tool_use.args else "{}"
+                tool_calls.append(
+                    {
+                        "id": content_block.tool_use.id,
+                        "type": "function",
+                        "function": {
+                            "name": content_block.tool_use.name,
+                            "arguments": (
+                                json.dumps(content_block.tool_use.args)
+                                if content_block.tool_use.args
+                                else "{}"
+                            ),
+                        },
                     }
-                })
+                )
 
     return {
         "content": " ".join(text_parts) if text_parts else None,
-        "tool_calls": tool_calls if tool_calls else None
+        "tool_calls": tool_calls if tool_calls else None,
     }
 
 
@@ -114,7 +119,11 @@ def format_msgs_chain_to_llm_context(msgs_chain) -> List[Message]:
                 tool_use_obj = ToolUse(
                     id=tool_call.get("id"),
                     name=tool_call["function"]["name"],
-                    args=json.loads(tool_call["function"]["arguments"]) if isinstance(tool_call["function"]["arguments"], str) else tool_call["function"]["arguments"]
+                    args=(
+                        json.loads(tool_call["function"]["arguments"])
+                        if isinstance(tool_call["function"]["arguments"], str)
+                        else tool_call["function"]["arguments"]
+                    ),
                 )
                 contents.append(Content(tool_use=tool_use_obj, type="tool_use"))
 
@@ -158,6 +167,7 @@ def format_msgs_chain_to_llm_context(msgs_chain) -> List[Message]:
         else:
             merged.extend(new)
         return merged
+
     # Iterate over each message in the msgs_chain, grouping contiguous messages by sender type.
     for msg in msgs_chain:
         # Map sender type to LLM context role.
@@ -189,7 +199,7 @@ def format_msgs_chain_to_llm_context(msgs_chain) -> List[Message]:
                     role=current_role,
                     content=aggregated_contents,
                     usage=None,
-                    stop_reason="end_turn"
+                    stop_reason="end_turn",
                 ).model_dump()
             )
             # Start a new group for the new role.
@@ -203,7 +213,7 @@ def format_msgs_chain_to_llm_context(msgs_chain) -> List[Message]:
                 role=current_role,
                 content=aggregated_contents,
                 usage=None,
-                stop_reason="end_turn"
+                stop_reason="end_turn",
             ).model_dump()
         )
 
@@ -243,17 +253,15 @@ async def resolve_references(reference_kis, retriever_config):
     #     await database_sync_to_async(MessageKnowledgeItem.objects.bulk_create)(msgs2kis)
 
     return {
-        "knowledge_base_id": await database_sync_to_async(lambda: retriever_config.knowledge_base.pk)(),
+        "knowledge_base_id": await database_sync_to_async(
+            lambda: retriever_config.knowledge_base.pk
+        )(),
         "knowledge_items": reference_kis,
         "knowledge_item_images": reference_ki_images,
     }
 
 
-async def log_llm_event(
-    event_type: str,
-    is_success: bool,
-    data: dict
-):
+async def log_llm_event(event_type: str, is_success: bool, data: dict):
     """
     Async function to log LLM-related events to the Event model.
 
@@ -277,9 +285,7 @@ async def log_llm_event(
 
     # Create the event asynchronously
     await database_sync_to_async(Event.objects.create)(
-        event_type=event_type,
-        is_success=is_success,
-        data=data
+        event_type=event_type, is_success=is_success, data=data
     )
 
 
@@ -299,6 +305,9 @@ async def query_llm(
     stream: bool = False,
     error_handler: Callable[[dict], Awaitable[None]] = None,
 ):
+    """Run an LLM request without requiring a persisted conversation when
+    the caller supplies messages and disables conversation context.
+    """
     try:
         llm_config = await database_sync_to_async(LLMConfig.enabled_objects.get)(
             name=llm_config_name
@@ -312,43 +321,53 @@ async def query_llm(
             bool(tools),
         )
         if is_mistral and tools and stream:
-            await error_handler({
-                "payload": {
-                    "errors": "Error: Mistral does not currently support simultaneous tool use and streaming. Please disable streaming or remove tools to proceed.",
-                    "request_info": {"llm_config_name": llm_config_name},
+            await error_handler(
+                {
+                    "payload": {
+                        "errors": "Error: Mistral does not currently support simultaneous tool use and streaming. Please disable streaming or remove tools to proceed.",
+                        "request_info": {"llm_config_name": llm_config_name},
+                    }
                 }
-            })
+            )
             return
     except LLMConfig.DoesNotExist:
-        await error_handler({
+        await error_handler(
+            {
                 "errors": f"LLM config with name: {llm_config_name} does not exist.",
                 "llm_config_name": llm_config_name,
-                "conversation_id": conversation_id
+                "conversation_id": conversation_id,
             },
-            event_type="llm_config_not_found"
+            event_type="llm_config_not_found",
         )
         return
 
-    conv = await database_sync_to_async(Conversation.objects.get)(pk=conversation_id)
     if use_conversation_context:
+        conv = await database_sync_to_async(Conversation.objects.get)(
+            pk=conversation_id
+        )
         prev_messages = format_msgs_chain_to_llm_context(
             await database_sync_to_async(list)(conv.get_msgs_chain())
         )
         new_messages = prev_messages.copy()
-        if messages: # In case the fsm sends messages
+        if messages:  # In case the fsm sends messages
             if messages[0]["role"] == AgentType.system.value:
                 if prev_messages[0].role == AgentType.system.value:
-                    new_messages[0] = messages[0].copy()  # replace the original system message with the new one from the fsm
+                    new_messages[0] = messages[
+                        0
+                    ].copy()  # replace the original system message with the new one from the fsm
                 else:
-                    new_messages.insert(0, messages[0].copy())  # or add the fsm system message
+                    new_messages.insert(
+                        0, messages[0].copy()
+                    )  # or add the fsm system message
 
                 # pop the system message
                 messages = messages[1:]
         elif not prev_messages:
-            await error_handler({
-                "errors": "Error: No previous messages and no messages provided.",
-                "conversation_id": conversation_id,
-            },
+            await error_handler(
+                {
+                    "errors": "Error: No previous messages and no messages provided.",
+                    "conversation_id": conversation_id,
+                },
             )
             return
         if messages:
@@ -356,10 +375,11 @@ async def query_llm(
     else:
         new_messages = messages
         if new_messages is None:
-            await error_handler({
-                "errors": "Error: No messages provided.",
-                "conversation_id": conversation_id,
-            },
+            await error_handler(
+                {
+                    "errors": "Error: No messages provided.",
+                    "conversation_id": conversation_id,
+                },
             )
             return
 
@@ -372,6 +392,7 @@ async def query_llm(
         api_key = None
         if llm_config.api_key:
             from back.utils.encrypt import get_light_bringer
+
             lb = get_light_bringer()
             api_key = llm_config.api_key.decrypt(lb)
 
@@ -400,7 +421,7 @@ async def query_llm(
                 "schema": response_schema,
                 "cache_config": cache_config,
                 "stream": stream,
-            }
+            },
         )
 
         if response_schema:
@@ -439,7 +460,7 @@ async def query_llm(
                 temperature=temperature,
                 max_tokens=max_tokens,
                 seed=seed,
-                **extra_args
+                **extra_args,
             )
 
             async for res in response:
@@ -471,14 +492,18 @@ async def query_llm(
                 seed=seed,
                 tools=tools,
                 tool_choice=tool_choice,
-                **extra_args
+                **extra_args,
             )
             # Convert to OpenAI format for client compatibility
             openai_format = convert_message_to_openai_format(response_message)
             yield {
                 "content": openai_format["content"],
                 "tool_calls": openai_format["tool_calls"],
-                "usage": response_message.usage.model_dump() if response_message.usage else None,
+                "usage": (
+                    response_message.usage.model_dump()
+                    if response_message.usage
+                    else None
+                ),
                 "stop_reason": response_message.stop_reason,
                 "last_chunk": True,
             }
@@ -489,7 +514,7 @@ async def query_llm(
             data={
                 "llm_call_id": llm_call_id,
                 "duration_seconds": time.perf_counter() - start_time,
-            }
+            },
         )
 
     except Exception as e:
@@ -514,9 +539,9 @@ async def query_retriever(
     top_k: int,
 ):
     try:
-        retriever_config = await database_sync_to_async(RetrieverConfig.enabled_objects.get)(
-            name=retriever_config_name
-        )
+        retriever_config = await database_sync_to_async(
+            RetrieverConfig.enabled_objects.get
+        )(name=retriever_config_name)
     except RetrieverConfig.DoesNotExist:
         return {
             "content": f"Retriever config with name: {retriever_config_name} does not exist.",
@@ -539,6 +564,7 @@ async def query_retriever(
         return {
             "error": True,
         }
+
 
 class AIConsumer(CustomAsyncConsumer, AsyncJsonWebsocketConsumer):
     """
@@ -582,7 +608,9 @@ class AIConsumer(CustomAsyncConsumer, AsyncJsonWebsocketConsumer):
 
         if serializer.validated_data["type"] == RPCMessageType.llm_request.value:
             await self.process_llm_request(serializer.validated_data["data"])
-        elif serializer.validated_data["type"] == RPCMessageType.retriever_request.value:
+        elif (
+            serializer.validated_data["type"] == RPCMessageType.retriever_request.value
+        ):
             await self.process_retriever_request(serializer.validated_data["data"])
         elif serializer.validated_data["type"] == RPCMessageType.prompt_request.value:
             await self.process_prompt_request(serializer.validated_data["data"])
@@ -711,17 +739,16 @@ class AIConsumer(CustomAsyncConsumer, AsyncJsonWebsocketConsumer):
 
     async def llm_error_response(self, data: dict, event_type: str = None):
         if event_type:
-            await log_llm_event(
-                event_type=event_type,
-                is_success=False,
-                data=data
-            )
+            await log_llm_event(event_type=event_type, is_success=False, data=data)
         # This is info sent to the SDK, so don't send a detailed error message for now.
         return await self.error_response(
             {
                 "payload": {
                     "errors": data["errors"],
-                    "request_info": {"conversation_id": data["conversation_id"], "llm_config_name": data["llm_config_name"]},
+                    "request_info": {
+                        "conversation_id": data["conversation_id"],
+                        "llm_config_name": data["llm_config_name"],
+                    },
                 }
             }
         )

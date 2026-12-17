@@ -1,4 +1,6 @@
+<!-- Review broker feedback in place before persisting its labeling decision. -->
 <script lang="ts">
+    import { onDestroy } from "svelte";
     import { lang, translate } from "$lib/i18n";
     import { apiFetch } from "$lib/api-fetch";
 
@@ -11,6 +13,8 @@
     let notice = $state<"success" | "error" | "">("");
     let loadToken = 0;
     let pendingLoad: Promise<void> | null = null;
+    let pendingSave: Promise<void> | null = null;
+    let intentRevision = 0;
     let noticeTimer: ReturnType<typeof setTimeout> | undefined;
     let timer: ReturnType<typeof setTimeout> | undefined;
 
@@ -25,6 +29,10 @@
     function load() {
         const token = ++loadToken;
         const requested = messageId;
+        reviewId = null;
+        score = null;
+        kind = "";
+        message = "";
         const run = (async () => {
             const response = await apiFetch(`/back/api/broker/admin-review/?message=${requested}&limit=1`);
             if (!response.ok || token !== loadToken) return;
@@ -39,44 +47,68 @@
         return run;
     }
 
-    async function save() {
+    async function save(requestedId = String(messageId), token = loadToken) {
         const sentScore = score;
         const sentKind = kind;
         const sentMessage = message;
-        if (pendingLoad) await pendingLoad;
-        score = sentScore;
-        kind = sentKind;
-        message = sentMessage;
-        onsave?.(true);
-        const payload = {
-            message: messageId,
-            gen_review_val: sentScore,
-            gen_review_type: sentKind || null,
-            gen_review_msg: sentMessage,
-        };
-        try {
-            const response = await apiFetch(reviewId ? `/back/api/broker/admin-review/${reviewId}/` : "/back/api/broker/admin-review/", {
-                method: reviewId ? "PATCH" : "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify(payload),
-            });
-            if (!response.ok) {
-                showNotice("error");
-                return;
+        const revision = intentRevision;
+        const previous = pendingSave;
+        const job = (async () => {
+            if (previous) await previous;
+            if (pendingLoad) await pendingLoad;
+            if (token !== loadToken || requestedId !== String(messageId)) return;
+            if (revision === intentRevision) {
+                score = sentScore;
+                kind = sentKind;
+                message = sentMessage;
             }
-            const body = await response.json();
-            reviewId = body.id ?? reviewId;
-            showNotice("success");
-        } catch {
-            showNotice("error");
+            onsave?.(true);
+            const payload = {
+                message: requestedId,
+                gen_review_val: sentScore,
+                gen_review_type: sentKind || null,
+                gen_review_msg: sentMessage,
+            };
+            try {
+                const response = await apiFetch(reviewId ? `/back/api/broker/admin-review/${reviewId}/` : "/back/api/broker/admin-review/", {
+                    method: reviewId ? "PATCH" : "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify(payload),
+                });
+                if (!response.ok) {
+                    if (token === loadToken) showNotice("error");
+                    return;
+                }
+                const body = await response.json();
+                if (token !== loadToken || requestedId !== String(messageId)) return;
+                reviewId = body.id ?? reviewId;
+                showNotice("success");
+            } catch {
+                if (token === loadToken && requestedId === String(messageId)) showNotice("error");
+            } finally {
+                onsave?.(false);
+            }
+        })();
+        pendingSave = job;
+        try {
+            await job;
         } finally {
-            onsave?.(false);
+            if (pendingSave === job) pendingSave = null;
         }
     }
 
     $effect(() => {
         messageId;
-        load();
+        clearTimeout(timer);
+        timer = undefined;
+        void load();
+        return () => clearTimeout(timer);
+    });
+
+    onDestroy(() => {
+        ++loadToken;
+        clearTimeout(timer);
+        clearTimeout(noticeTimer);
     });
 </script>
 
@@ -85,7 +117,7 @@
     <p>Read the guidelines in order to rate accordingly</p>
     <div class="ratings">
         {#each [0, 1, 2, 3, 4] as value}
-            <button type="button" class:selected={score === value} onclick={() => { score = value; save(); }}>{value + 1}</button>
+            <button type="button" class:selected={score === value} onclick={() => { score = value; ++intentRevision; void save(); }}>{value + 1}</button>
         {/each}
     </div>
     <h2>Feedback</h2>
@@ -93,7 +125,8 @@
         value={kind}
         onchange={(event) => {
             kind = event.currentTarget.value;
-            save();
+            ++intentRevision;
+            void save();
         }}
     >
         <option value=""></option>
@@ -106,8 +139,11 @@
         value={message}
         oninput={(event) => {
             message = event.currentTarget.value;
+            ++intentRevision;
             clearTimeout(timer);
-            timer = setTimeout(save, 400);
+            const requestedId = String(messageId);
+            const token = loadToken;
+            timer = setTimeout(() => void save(requestedId, token), 400);
         }}
     ></textarea>
 </div>

@@ -1,6 +1,7 @@
 <script lang="ts">
     import { onMount } from "svelte";
     import Menu from "$lib/components/Menu.svelte";
+    import ActiveTasks from "$lib/components/ActiveTasks.svelte";
     import { lang } from "$lib/i18n";
     import "../../app.css";
 
@@ -25,4 +26,7 @@
     <main>
         {@render children()}
     </main>
+    {#if ready && data.useRay}
+        <ActiveTasks />
+    {/if}
 </div>

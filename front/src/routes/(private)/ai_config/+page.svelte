@@ -5,13 +5,30 @@
 
     let { data } = $props();
     let tab = $state("llm");
+    let reindexing = $state<Record<string, boolean>>({});
+    let reindexError = $state("");
+    let reindexNotice = $state("");
 
     async function reindex(id: string) {
-        await apiFetch(`/back/api/language-model/retriever-configs/${id}/trigger-reindex/`);
+        if (reindexing[id]) return;
+        reindexing[id] = true;
+        reindexError = "";
+        reindexNotice = "";
+        try {
+            const response = await apiFetch(`/back/api/language-model/retriever-configs/${id}/trigger-reindex/`);
+            if (!response.ok) throw new Error("Reindex failed");
+            reindexNotice = translate($lang, "reindextriggered");
+        } catch {
+            reindexError = translate($lang, "failedtotriggerreindex");
+        } finally {
+            reindexing[id] = false;
+        }
     }
 </script>
 
 <h1>{translate($lang, "aiconfiguration")}</h1>
+{#if reindexError}<p role="alert">{reindexError}</p>{/if}
+{#if reindexNotice}<p role="status">{reindexNotice}</p>{/if}
 <div role="tablist">
     <button type="button" role="tab" aria-selected={tab === "llm"} onclick={() => (tab = "llm")}>
         {translate($lang, "llm")}
@@ -74,8 +91,8 @@
         ]}
         extraAction={{
             label: translate($lang, "reindex"),
-            disabled: (item) => item.index_status === "up_to_date",
-            run: (item) => reindex(String(item.id)),
+            disabled: (item) => item.index_status === "up_to_date" || Boolean(reindexing[String(item.id)]),
+            run: (item) => void reindex(String(item.id)),
         }}
     />
 {:else if tab === "prompt"}

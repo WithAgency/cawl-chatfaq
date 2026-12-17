@@ -1,5 +1,4 @@
 <script lang="ts">
-    import { onMount } from "svelte";
     import Icon from "$lib/components/Icon.svelte";
     import Loader from "$lib/components/Loader.svelte";
     import { lang, translate } from "$lib/i18n";
@@ -27,7 +26,7 @@
     }
 
     interface Conversation {
-        id?: string;
+        id?: string | number;
         name?: string;
         created_date?: string;
         fsm_defs?: string[];
@@ -63,6 +62,8 @@
     let tab = $state("knowledge-items");
     let saving = $state(false);
     let ready = $state(false);
+    let error = $state("");
+    let loadGeneration = 0;
     let neighbors = $state<{ previous?: Conversation; next?: Conversation }>({});
 
     const messages = $derived(
@@ -99,48 +100,79 @@
     }
 
     async function load(conversationId: string) {
+        const generation = ++loadGeneration;
+        ready = false;
+        error = "";
+        conversation = {};
+        selectedId = null;
+        neighbors = {};
+        progress = { progress: 0, total: 0 };
         try {
             const [conversationResponse, progressResponse, listResponse] = await Promise.all([
                 apiFetch(`/back/api/broker/conversations/${conversationId}/`),
                 apiFetch(`/back/api/broker/conversations/${conversationId}/review_progress/`),
                 apiFetch("/back/api/broker/conversations/?limit=50&offset=0"),
             ]);
-            if (conversationResponse.ok) {
-                conversation = await conversationResponse.json();
-                const first = (conversation.msgs_chain ?? []).find(
-                    (message) => message.sender?.type === "bot" && message.stack?.length,
-                );
-                selectedId = first?.id ?? conversation.msgs_chain?.[0]?.id ?? null;
-            }
-            if (progressResponse.ok) progress = await progressResponse.json();
+            if (generation !== loadGeneration) return;
+            if (!conversationResponse.ok) throw new Error(translate($lang, "failedaction"));
+            const detail: Conversation = await conversationResponse.json();
+            const nextProgress = progressResponse.ok ? await progressResponse.json() : null;
+            const results: Conversation[] = listResponse.ok
+                ? (await listResponse.json()).results ?? [] : [];
+            if (generation !== loadGeneration) return;
+            conversation = detail;
+            const first = (conversation.msgs_chain ?? []).find(
+                (message) => message.sender?.type === "bot" && message.stack?.length,
+            );
+            selectedId = first?.id ?? conversation.msgs_chain?.[0]?.id ?? null;
+            if (nextProgress) progress = nextProgress;
             if (listResponse.ok) {
-                const results: Conversation[] = (await listResponse.json()).results ?? [];
-                const index = results.findIndex((item) => item.id === conversationId);
+                const index = results.findIndex((item) => String(item.id) === String(conversationId));
                 neighbors = {
                     previous: index > 0 ? results[index - 1] : undefined,
                     next: index >= 0 && index < results.length - 1 ? results[index + 1] : undefined,
                 };
             }
+        } catch {
+            if (generation === loadGeneration) error = translate($lang, "failedaction");
         } finally {
-            ready = true;
+            if (generation === loadGeneration) ready = true;
         }
     }
 
     function openNeighbor(item?: Conversation) {
         if (!item?.id) return;
-        onselect({ id: item.id, name: item.name });
+        onselect({ id: String(item.id), name: item.name });
     }
 
-    onMount(() => load(id));
+    async function refreshReviewState() {
+        const requestedId = String(id);
+        const generation = loadGeneration;
+        try {
+            const [detailResponse, progressResponse] = await Promise.all([
+                apiFetch(`/back/api/broker/conversations/${requestedId}/`),
+                apiFetch(`/back/api/broker/conversations/${requestedId}/review_progress/`),
+            ]);
+            const detail = detailResponse.ok ? await detailResponse.json() : null;
+            const nextProgress = progressResponse.ok ? await progressResponse.json() : null;
+            if (generation !== loadGeneration || String(id) !== requestedId) return;
+            if (detail) conversation = detail;
+            if (nextProgress) progress = nextProgress;
+        } catch {
+            // The review was saved; retain the current view if refreshing fails.
+        }
+    }
 
     $effect(() => {
-        if (conversation.id && conversation.id !== id) load(id);
+        void load(id);
     });
 </script>
 
 <div class="tool" class:is-pending={!ready}>
     {#if !ready}
         <Loader />
+    {:else if error}
+        <p role="alert">{error}</p>
     {:else}
     <div class="toolbar">
         <button type="button" data-testid="back" onclick={onexit}>
@@ -200,19 +232,14 @@
             {#if !selectedMessage}
                 <p class="empty">{translate($lang, "selectananswertolabel")}</p>
             {:else if tab === "knowledge-items"}
-                <KnowledgeReview messageId={selectedMessage.id} references={referencesOf(selectedMessage)} />
+                <KnowledgeReview messageId={selectedMessage.id} references={referencesOf(selectedMessage)}
+                    onsaved={() => void refreshReviewState()} />
             {:else if tab === "give-feedback"}
                 <FeedbackReview
                     messageId={selectedMessage.id}
-                    onsave={async (active) => {
+                    onsave={(active) => {
                         saving = active;
-                        if (active) return;
-                        const [conversationResponse, progressResponse] = await Promise.all([
-                            apiFetch(`/back/api/broker/conversations/${id}/`),
-                            apiFetch(`/back/api/broker/conversations/${id}/review_progress/`),
-                        ]);
-                        if (conversationResponse.ok) conversation = await conversationResponse.json();
-                        if (progressResponse.ok) progress = await progressResponse.json();
+                        if (!active) void refreshReviewState();
                     }}
                 />
             {:else}

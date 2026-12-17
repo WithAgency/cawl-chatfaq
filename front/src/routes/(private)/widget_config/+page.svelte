@@ -1,9 +1,24 @@
 <script lang="ts">
     import ResourceView from "$lib/components/ResourceView.svelte";
+    import WidgetPreview from "$lib/components/WidgetPreview.svelte";
     import { lang, translate } from "$lib/i18n";
 
     let tab = $state("widget");
 </script>
+
+{#snippet widgetPreview(form: Record<string, unknown>)}
+    {#key `${form.title ?? ""}:${form.subtitle ?? ""}`}
+        <WidgetPreview title={String(form.title ?? "")} subtitle={String(form.subtitle ?? "")} />
+    {/key}
+{/snippet}
+
+{#snippet themePreview(form: Record<string, unknown>)}
+    <WidgetPreview
+        title="Hello there 👋"
+        subtitle="How can we help you?"
+        themeData={typeof form.data === "object" && form.data !== null ? form.data as Record<string, unknown> : null}
+    />
+{/snippet}
 
 <h1>{translate($lang, "widgetconfig")}</h1>
 <div role="tablist">
@@ -19,6 +34,8 @@
     <ResourceView
         readableName={translate($lang, "widget")}
         apiUrl="/back/api/widget/widgets/"
+        preview={widgetPreview}
+        widgetScript={true}
         cardProps={{
             domain: translate($lang, "domain"),
             fsm_def: translate($lang, "fsmdef"),
@@ -82,6 +99,7 @@
     <ResourceView
         readableName={translate($lang, "theme")}
         apiUrl="/back/api/widget/themes/"
+        preview={themePreview}
         cardProps={{}}
         columns={[{ key: "name", label: translate($lang, "name") }]}
         sections={[{ title: translate($lang, "general"), fields: ["name"] }]}

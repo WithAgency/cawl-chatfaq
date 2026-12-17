@@ -1,3 +1,4 @@
+<!-- Keep the selected date range when switching between statistics panels. -->
 <script lang="ts">
     import { onMount } from "svelte";
     import DateRange from "$lib/components/DateRange.svelte";
@@ -7,7 +8,7 @@
 
     interface Stats {
         total_conversations?: number;
-        conversations_message_avg?: number;
+        conversations_message_avg?: number | null;
         chit_chats_count?: number;
         chit_chats_percentage?: number;
         unanswerable_queries_count?: number;
@@ -23,6 +24,9 @@
 
     let stats = $state<Stats | null>(null);
     let ready = $state(false);
+    let loading = $state(false);
+    let error = $state("");
+    let loadGeneration = 0;
     let start = $state("");
     let end = $state("");
 
@@ -58,14 +62,24 @@
     ];
 
     async function load() {
+        const generation = ++loadGeneration;
+        loading = true;
+        error = "";
         try {
             const params = new URLSearchParams();
             if (start) params.set("min_date", start.slice(0, 10));
             if (end) params.set("max_date", end.slice(0, 10));
             const response = await apiFetch(`/back/api/broker/stats/${params.size ? `?${params}` : ""}`);
-            stats = response.ok ? await response.json() : {};
+            if (!response.ok) throw new Error(`Statistics unavailable (${response.status})`);
+            const result: Stats = await response.json();
+            if (generation === loadGeneration) stats = result;
+        } catch {
+            if (generation === loadGeneration) error = translate($lang, "failedaction");
         } finally {
-            ready = true;
+            if (generation === loadGeneration) {
+                loading = false;
+                ready = true;
+            }
         }
     }
 
@@ -93,6 +107,8 @@
             </div>
         </div>
     </div>
+    {#if error}<p role="alert">{error}</p>{/if}
+    {#if ready && loading}<p role="status">Loading statistics…</p>{/if}
     {#if !ready}
         <Loader />
     {:else if stats}
@@ -101,10 +117,11 @@
             <div class="stat-grid">
                 {#each group.cards as card}
                     {@const title = translate($lang, card.label)}
+                    {@const value = stats[card.key]}
                     <div class="stat-card" data-testid={`stat ${title}`}>
                         <div class="stat-title">{title}</div>
                         <div class="stat-content">
-                            {stats[card.key] ?? 0}{card.percentage ? "%" : ""}
+                            {value == null ? "—" : value}{card.percentage && value != null ? "%" : ""}
                         </div>
                     </div>
                 {/each}

@@ -1,4 +1,5 @@
 <script lang="ts">
+    import type { Snippet } from "svelte";
     import { onMount } from "svelte";
     import DateRange from "$lib/components/DateRange.svelte";
     import Loader from "$lib/components/Loader.svelte";
@@ -35,6 +36,7 @@
 
     interface SchemaProp {
         type?: string;
+        nullable?: boolean;
         readOnly?: boolean;
         title?: string;
         reference?: boolean;
@@ -90,7 +92,12 @@
         itemActionLabel = "",
         onItemAction = (_item: Item) => {},
         extraAction = null,
+        onCreated = null,
+        onCancelWrite = null,
         onOpen = null,
+        preview = undefined,
+        createExtra = undefined,
+        widgetScript = false,
     }: {
         readableName: string;
         apiUrl: string;
@@ -109,17 +116,26 @@
         itemActionLabel?: string;
         onItemAction?: (item: Item) => void;
         extraAction?: ExtraAction | null;
+        onCreated?: ((item: Item) => void) | null;
+        onCancelWrite?: (() => void) | null;
         onOpen?: ((item: Item) => void) | null;
+        preview?: Snippet<[Record<string, unknown>]>;
+        createExtra?: Snippet;
+        widgetScript?: boolean;
     } = $props();
 
     let items = $state<Item[]>([]);
     let total = $state(0);
+    const pageSize = 50;
+    let pageOffset = $state(0);
+    let ordering = $state("");
     let listReady = $state(false);
     let loadToken = 0;
     let mode = $state<"list" | "write">("list");
     let tableMode = $state(false);
     let editingId = $state<string | null>(null);
     let form = $state<Record<string, unknown>>({});
+    let originalForm: Record<string, unknown> = {};
     let properties = $state<Record<string, SchemaProp>>({});
     let requiredFields = $state<string[]>([]);
     let searchValues = $state<Record<string, string>>({});
@@ -130,10 +146,11 @@
     let openSelect = $state("");
     let dropUp = $state(false);
     let searchTimer: ReturnType<typeof setTimeout> | undefined;
+    const jsonFields = new Set(["initial_conversation_metadata", "custom_i_framed_msgs"]);
 
     const useCards = $derived(cardProps !== undefined && !tableMode);
     const showToggles = $derived(cardProps !== undefined && columns.length > 0);
-    const countText = $derived(countLabel($lang, items.length, readableName));
+    const countText = $derived(countLabel($lang, total, readableName));
 
     function titleOf(item: Item): string {
         return titleProps
@@ -174,7 +191,8 @@
     async function loadList() {
         const token = ++loadToken;
         try {
-            const params = new URLSearchParams({ limit: "50", offset: "0" });
+            const params = new URLSearchParams({ limit: String(pageSize), offset: String(pageOffset) });
+            if (ordering) params.set("ordering", ordering);
             for (const [key, value] of Object.entries(query)) {
                 if (value) params.set(key, value);
             }
@@ -200,6 +218,10 @@
             if (token !== loadToken) return;
             items = Array.isArray(body) ? body : (body.results ?? []);
             total = Array.isArray(body) ? items.length : (body.count ?? items.length);
+            if (pageOffset > 0 && !items.length && total > 0) {
+                pageOffset = Math.max(0, Math.ceil(total / pageSize) - 1) * pageSize;
+                await loadList();
+            }
         } catch {
             if (token !== loadToken) return;
             items = [];
@@ -240,9 +262,12 @@
             const enumerated = Array.isArray(target?.enum) || Array.isArray(info.enum);
             nextProps[name] = {
                 type: typeof info.type === "string" ? info.type : target?.type,
+                nullable: info.nullable === true || (Array.isArray(info.type) && info.type.includes("null")),
                 readOnly: info.readOnly === true,
                 title: typeof info.title === "string" ? info.title : undefined,
-                reference: Boolean(ref) && !enumerated && name in REF_ENDPOINTS,
+                // DRF exposes ActiveSeed's relation IDs (and the FSM name) as
+                // primitive fields, not always as OpenAPI $ref properties.
+                reference: !enumerated && name in REF_ENDPOINTS,
                 multiple: info.type === "array" && Boolean(itemRef),
                 choices: enums?.map((value: unknown) => ({ value: String(value), label: String(value) })),
             };
@@ -264,7 +289,10 @@
                     const body = await response.json();
                     const results = Array.isArray(body) ? body : (body.results ?? []);
                     for (const item of results) {
-                        map[String(item.id)] = String(item.name ?? item.fsm_name ?? item.id ?? "");
+                        const value = field === "fsm_def" ? item.name : item.id;
+                        if (value !== undefined && value !== null) {
+                            map[String(value)] = String(item.name ?? item.fsm_name ?? value);
+                        }
                     }
                     const count = Array.isArray(body) ? results.length : Number(body.count ?? results.length);
                     offset += results.length;
@@ -300,6 +328,7 @@
 
     function startAdd() {
         editingId = null;
+        originalForm = {};
         form = {};
         saveError = "";
         mode = "write";
@@ -315,6 +344,12 @@
         const body = response.ok ? await response.json() : item;
         const next: Record<string, unknown> = {};
         for (const name of names()) {
+            // The API can return password hashes and stored API keys: never
+            // present them as editable values or send them back unchanged.
+            if (secretFields.includes(name)) {
+                next[name] = "";
+                continue;
+            }
             const value = body[name];
             if (value === undefined || value === null) next[name] = "";
             else if (typeof value === "boolean") next[name] = value ? "true" : "false";
@@ -326,6 +361,7 @@
             else next[name] = String(value);
         }
         if (body.data && typeof body.data === "object") next.data = body.data;
+        originalForm = structuredClone(next);
         form = next;
         saveError = "";
         mode = "write";
@@ -336,6 +372,24 @@
         for (const name of names()) {
             const value = form[name];
             const type = properties[name]?.type;
+            if (properties[name]?.readOnly) continue;
+            if (editingId && secretFields.includes(name) && !String(value ?? "").trim()) continue;
+            // PATCH only edited fields: a blank value loaded from Django is
+            // not a request to replace a nullable field with an invalid "".
+            if (editingId && JSON.stringify(value) === JSON.stringify(originalForm[name])) continue;
+            if (jsonFields.has(name)) {
+                if (typeof value !== "string") {
+                    payload[name] = value || {};
+                } else {
+                    try {
+                        payload[name] = value.trim() ? JSON.parse(value) : {};
+                    } catch {
+                        saveError = `${translate($lang, name)} must contain valid JSON`;
+                        return;
+                    }
+                }
+                continue;
+            }
             if (type === "boolean") {
                 if (value === "true") payload[name] = true;
                 else if (editingId) payload[name] = false;
@@ -354,22 +408,37 @@
                     .map((part) => (/^\d+$/.test(part) ? Number(part) : part));
                 continue;
             }
-            if (value === undefined || value === "") continue;
+            if (value === undefined || (value === "" && !editingId)) continue;
+            if (value === "" && editingId && properties[name]?.nullable) {
+                payload[name] = null;
+                continue;
+            }
             if (type === "integer" || type === "number") payload[name] = Number(value);
             else payload[name] = value;
         }
         if (themeField && form.data && typeof form.data === "object") payload.data = form.data;
         const response = await apiFetch(editingId ? `${apiUrl}${editingId}/` : apiUrl, {
-            method: editingId ? "PUT" : "POST",
+            method: editingId ? "PATCH" : "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify(payload),
         });
         if (!response.ok) {
-            saveError = translate($lang, "errorsavingitem");
+            const details = await response.json().catch(() => null);
+            const fields = details && typeof details === "object"
+                ? Object.entries(details)
+                      .map(([field, messages]) => `${translate($lang, field)}: ${Array.isArray(messages) ? messages.join(", ") : String(messages)}`)
+                      .join("; ")
+                : "";
+            saveError = fields || translate($lang, "errorsavingitem");
             return;
         }
+        // Only consumers that request post-create navigation need the response body.
+        const created = !editingId && onCreated
+            ? await response.json().catch(() => null) as Item | null
+            : null;
         mode = "list";
         await loadList();
+        if (created?.id != null) onCreated?.(created);
     }
 
     async function confirmDelete() {
@@ -385,10 +454,24 @@
 
     function onSearch(field: string, value: string) {
         searchValues = { ...searchValues, [field]: value };
+        pageOffset = 0;
         clearTimeout(searchTimer);
         searchTimer = setTimeout(() => {
             loadList();
         }, 250);
+    }
+
+    function changePage(offset: number) {
+        pageOffset = Math.max(0, offset);
+        listReady = false;
+        void loadList();
+    }
+
+    function sortBy(field: string) {
+        ordering = ordering === field ? `-${field}` : field;
+        pageOffset = 0;
+        listReady = false;
+        void loadList();
     }
 
     function inputType(name: string): string {
@@ -407,7 +490,13 @@
     }
 
     function choicesOf(name: string): { value: string; label: string }[] {
-        return properties[name]?.choices ?? [];
+        const available = properties[name]?.choices ?? [];
+        if (!properties[name]?.reference && !available.length) return available;
+        // Loading reference pages must not erase the selected label from a form.
+        const missing = selectedValues(name)
+            .filter((value) => !available.some((choice) => String(choice.value) === value))
+            .map((value) => ({ value, label: refNames[name]?.[value] ?? value }));
+        return [...available, ...missing];
     }
 
     function selectedValues(name: string): string[] {
@@ -419,8 +508,15 @@
 
     function selectedLabel(name: string): string {
         return selectedValues(name)
-            .map((value) => choicesOf(name).find((choice) => choice.value === value)?.label ?? value)
+            .map((value) => choicesOf(name).find((choice) => String(choice.value) === value)?.label ?? value)
             .join(", ");
+    }
+
+    function filterChoices(field: string): Choice[] {
+        const available = choices[field] ?? [];
+        const selected = searchValues[field];
+        if (!selected || available.some((choice) => String(choice.value) === selected)) return available;
+        return [...available, { value: selected, label: refNames[field]?.[selected] ?? selected }];
     }
 
     function openField(name: string, target: HTMLElement) {
@@ -451,7 +547,26 @@
 
     function fieldValue(name: string): string {
         const value = form[name];
+        if (jsonFields.has(name) && value && typeof value === "object") return JSON.stringify(value, null, 2);
         return value === undefined || value === null ? "" : String(value);
+    }
+
+    /** Embed examples use the locally built package served by this Admin, not an unrelated npm release. */
+    function embedCode(): string {
+        const origin = typeof window === "undefined" ? "" : window.location.origin;
+        return [
+            `<link rel="stylesheet" href="${origin}/widget/chatfaq-widget.css">`,
+            `<script src="${origin}/widget/chatfaq-widget.umd.js"></` + "script>",
+            '<script>',
+            '  if (!customElements.get("chatfaq-widget"))',
+            '    customElements.define("chatfaq-widget", ChatFAQWidget.ChatfaqWidgetCustomElement);',
+            '<' + '/script>',
+            '<chatfaq-widget',
+            `  data-widget-config-id="${editingId ?? ""}"`,
+            '  data-chatfaq-api="<PUBLIC_CHATFAQ_HTTP_ORIGIN>"',
+            '  data-chatfaq-ws="<PUBLIC_CHATFAQ_WS_ORIGIN>"',
+            '></chatfaq-widget>',
+        ].join("\n");
     }
 
     function cell(item: Item, key: string): string {
@@ -471,14 +586,21 @@
                 continue;
             }
             if (!filter.endpoint) continue;
-            const response = await apiFetch(`${filter.endpoint}?limit=50&offset=0`);
-            if (!response.ok) continue;
-            const body = await response.json();
-            const results = Array.isArray(body) ? body : (body.results ?? []);
-            next[filter.field] = results.map((item: Item) => ({
-                value: String(item.id ?? ""),
-                label: String(item.name ?? item.id ?? ""),
-            }));
+            const options: Choice[] = [];
+            let offset = 0;
+            while (true) {
+                const response = await apiFetch(`${filter.endpoint}?limit=200&offset=${offset}`);
+                if (!response.ok) break;
+                const body = await response.json();
+                const results: Item[] = Array.isArray(body) ? body : (body.results ?? []);
+                options.push(...results.map((item) => ({
+                    value: String(item.id ?? ""),
+                    label: String(item.name ?? item.id ?? ""),
+                })));
+                offset += results.length;
+                if (!results.length || Array.isArray(body) || offset >= Number(body.count ?? offset)) break;
+            }
+            next[filter.field] = options;
         }
         choices = next;
     }
@@ -533,7 +655,7 @@
                             onchange={(event) => onSearch(filter.field, event.currentTarget.value)}
                         >
                             <option value="">{filter.placeholder}</option>
-                            {#each choices[filter.field] ?? [] as choice}
+                            {#each filterChoices(filter.field) as choice}
                                 <option value={choice.value}>{choice.label}</option>
                             {/each}
                         </select>
@@ -644,8 +766,18 @@
                     <thead>
                         <tr>
                             {#each columns as column}
-                                <th>
-                                    {column.label}{#if column.sortable}<span class="sort">▾</span>{/if}
+                                <th aria-sort={column.sortable && ordering === column.key ? "ascending" : column.sortable && ordering === `-${column.key}` ? "descending" : undefined}>
+                                    {#if column.sortable}
+                                        <button
+                                            type="button"
+                                            class="sort-button"
+                                            aria-label={`Sort by ${column.label}`}
+                                            aria-pressed={ordering === column.key || ordering === `-${column.key}`}
+                                            onclick={() => sortBy(column.key)}
+                                        >{column.label}<span class="sort">{ordering === column.key ? "▴" : "▾"}</span></button>
+                                    {:else}
+                                        {column.label}
+                                    {/if}
                                 </th>
                             {/each}
                             {#if onOpen}
@@ -654,13 +786,16 @@
                                 <th class="col-edit" style:width="{translate($lang, 'edit').length * 13}px"></th>
                                 <th class="col-delete"></th>
                             {/if}
+                            {#if itemActionLabel}<th>{itemActionLabel}</th>{/if}
+                            {#if extraAction}<th>{extraAction.label}</th>{/if}
                         </tr>
                     </thead>
                 {/if}
                 <tbody>
                     {#if items.length === 0}
                         <tr class="empty-row">
-                            <td colspan={Math.max(columns.length, 1) + (onOpen ? 1 : !readOnly ? 2 : 0)}>No Data</td>
+                            <td colspan={Math.max(columns.length, 1) + (onOpen ? 1 : !readOnly ? 2 : 0)
+                                + (itemActionLabel ? 1 : 0) + (extraAction ? 1 : 0)}>No Data</td>
                         </tr>
                     {/if}
                     {#each items as item}
@@ -691,6 +826,14 @@
                                     ></button>
                                 </td>
                             {/if}
+                            {#if itemActionLabel}
+                                <td><button type="button" data-testid={itemActionTestId?.(item)}
+                                    onclick={() => onItemAction(item)}>{itemActionLabel}</button></td>
+                            {/if}
+                            {#if extraAction}
+                                <td><button type="button" disabled={extraAction.disabled?.(item) ?? false}
+                                    onclick={() => extraAction?.run(item)}>{extraAction.label}</button></td>
+                            {/if}
                         </tr>
                     {/each}
                 </tbody>
@@ -701,12 +844,24 @@
                 </button>
             {/if}
         {/if}
-        <div class="total">Total: {total}</div>
+        <div class="list-footer">
+            <div class="total">Total: {total}</div>
+            {#if total > pageSize}
+                <nav class="pagination" aria-label="Results pages">
+                    <button type="button" disabled={pageOffset === 0} onclick={() => changePage(pageOffset - pageSize)}>Previous</button>
+                    <span>Page {Math.floor(pageOffset / pageSize) + 1} of {Math.ceil(total / pageSize)}</span>
+                    <button type="button" disabled={pageOffset + pageSize >= total} onclick={() => changePage(pageOffset + pageSize)}>Next</button>
+                </nav>
+            {/if}
+        </div>
         {:else}
             <Loader />
         {/if}
     {:else}
-        <button type="button" class="back-link" data-testid="back" onclick={() => (mode = "list")}>
+        <button type="button" class="back-link" data-testid="back" onclick={() => {
+            mode = "list";
+            onCancelWrite?.();
+        }}>
             ‹ {translate($lang, "back")}
         </button>
         <form
@@ -720,7 +875,13 @@
                     <section class="form-section">
                         <h2>{section.title}</h2>
                         {#each section.fields as name}
-                            {#if choicesOf(name).length}
+                            {#if name === "script" && widgetScript}
+                                {#if editingId}
+                                    <pre class="embed-example"><code>{embedCode()}</code></pre>
+                                {:else}
+                                    <p>Save the widget to see its embed example.</p>
+                                {/if}
+                            {:else if choicesOf(name).length}
                                 <div class="field-block">
                                     <span class="field-name">{translate($lang, name)}{#if isRequired(name)}<span class="req">*</span>{/if}</span>
                                     <div class="field-select" class:open={openSelect === name} class:drop-up={dropUp}>
@@ -755,6 +916,17 @@
                                             </ul>
                                         {/if}
                                     </div>
+                                    {#if properties[name]?.nullable && !isRequired(name) && selectedValues(name).length}
+                                        <button
+                                            type="button"
+                                            class="clear-reference"
+                                            aria-label={`Clear ${translate($lang, name)}`}
+                                            onclick={() => {
+                                                form[name] = "";
+                                                openSelect = "";
+                                            }}
+                                        >Clear</button>
+                                    {/if}
                                 </div>
                             {:else if isBool(name)}
                                 <label class="check">
@@ -858,17 +1030,28 @@
             {#if themeField}
                 <ThemeFields value={themeValue()} onchange={(next) => (form.data = next)} />
             {/if}
+            {#if preview}
+                {@render preview(form)}
+            {/if}
+            {#if createExtra && !editingId}
+                {@render createExtra()}
+            {/if}
             {#if saveError}<p>{saveError}</p>{/if}
             <div class="form-actions">
                 {#if editingId}
-                    <button type="button" class="delete" onclick={() => (deleting = { id: editingId })}>
+                    <button type="button" class="delete" onclick={() => {
+                        if (editingId) deleting = { id: editingId };
+                    }}>
                         {translate($lang, "delete")}
                     </button>
                 {:else}
                     <span></span>
                 {/if}
                 <div class="form-commands">
-                    <button type="button" class="cancel" onclick={() => (mode = "list")}>Cancel</button>
+                    <button type="button" class="cancel" onclick={() => {
+                        mode = "list";
+                        onCancelWrite?.();
+                    }}>Cancel</button>
                     <button type="submit" data-testid="save changes">Save changes</button>
                 </div>
             </div>

@@ -1,3 +1,4 @@
+<!-- Keep the authenticated landing page separate from resource-specific Admin views. -->
 <script lang="ts">
     import { goto } from "$app/navigation";
     import { onMount } from "svelte";
@@ -13,6 +14,9 @@
     let names = $state<Record<string, Record<string, string>>>({});
     let deleting = $state<{ id: unknown; url: string } | null>(null);
     let ready = $state(false);
+    let actionBusy = $state<Record<string, boolean>>({});
+    let actionError = $state("");
+    let actionNotice = $state("");
 
     function formatDate(value: unknown): string {
         if (typeof value !== "string" || !value) return "";
@@ -52,11 +56,11 @@
     async function load() {
         try {
             const requests = [
-                apiFetch("/back/api/language-model/llm-configs/?limit=50&offset=0"),
+                apiFetch("/back/api/language-model/llm-configs/?enabled=1&limit=50&offset=0"),
                 apiFetch("/back/api/widget/widgets/?limit=50&offset=0"),
                 apiFetch("/back/api/broker/sdks/?limit=50&offset=0"),
             ];
-            if (data.useRay) requests.push(apiFetch("/back/api/language-model/retriever-configs/?limit=50&offset=0"));
+            if (data.useRay) requests.push(apiFetch("/back/api/language-model/retriever-configs/?enabled=1&limit=50&offset=0"));
             const [llmResponse, widgetResponse, sdkResponse, retrieverResponse] = await Promise.all(requests);
             llms = llmResponse.ok ? ((await llmResponse.json()).results ?? []) : [];
             widgets = widgetResponse.ok ? ((await widgetResponse.json()).results ?? []) : [];
@@ -68,39 +72,73 @@
         }
     }
 
-    async function toggle(item: Record<string, unknown>, apiUrl: string) {
-        const response = await apiFetch(`${apiUrl}${item.id}/`, {
-            method: "PATCH",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ enabled: !item.enabled }),
-        });
-        if (!response.ok) return;
-        const body = await response.json();
-        if (apiUrl.includes("llm-configs")) llms = llms.map((llm) => (llm.id === item.id ? body : llm));
-        else retrievers = retrievers.map((retriever) => (retriever.id === item.id ? body : retriever));
+    async function toggle(item: Record<string, unknown>, apiUrl: string, input: HTMLInputElement) {
+        const key = `${apiUrl}${item.id}`;
+        if (actionBusy[key]) return;
+        actionBusy[key] = true;
+        actionError = "";
+        actionNotice = "";
+        try {
+            const response = await apiFetch(`${key}/`, {
+                method: "PATCH",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ enabled: !item.enabled }),
+            });
+            if (!response.ok) throw new Error(translate($lang, "failedaction"));
+            const body = await response.json();
+            if (apiUrl.includes("llm-configs")) llms = llms.map((llm) => (llm.id === item.id ? body : llm));
+            else retrievers = retrievers.map((retriever) => (retriever.id === item.id ? body : retriever));
+            input.checked = Boolean(body.enabled);
+            actionNotice = translate($lang, "actionsuccess");
+        } catch {
+            input.checked = Boolean(item.enabled);
+            actionError = translate($lang, "failedaction");
+        } finally {
+            actionBusy[key] = false;
+        }
     }
 
     async function reindex(id: unknown) {
-        await apiFetch(`/back/api/language-model/retriever-configs/${id}/trigger-reindex/`);
-    }
-
-    function openCard(event: MouseEvent, path: string) {
-        const target = event.target as HTMLElement;
-        if (target.closest(".switch, .commands")) return;
-        goto(path);
+        const key = `reindex-${id}`;
+        if (actionBusy[key]) return;
+        actionBusy[key] = true;
+        actionError = "";
+        actionNotice = "";
+        try {
+            const response = await apiFetch(`/back/api/language-model/retriever-configs/${id}/trigger-reindex/`);
+            if (!response.ok) throw new Error(translate($lang, "failedtotriggerreindex"));
+            actionNotice = translate($lang, "reindextriggered");
+        } catch {
+            actionError = translate($lang, "failedtotriggerreindex");
+        } finally {
+            actionBusy[key] = false;
+        }
     }
 
     async function confirmDelete() {
-        if (!deleting) return;
-        const response = await apiFetch(`${deleting.url}${deleting.id}/`, { method: "DELETE" });
-        deleting = null;
-        if (response.ok) await load();
+        if (!deleting || actionBusy.delete) return;
+        actionBusy.delete = true;
+        actionError = "";
+        actionNotice = "";
+        try {
+            const response = await apiFetch(`${deleting.url}${deleting.id}/`, { method: "DELETE" });
+            if (!response.ok) throw new Error(translate($lang, "failedaction"));
+            deleting = null;
+            await load();
+            actionNotice = translate($lang, "actionsuccess");
+        } catch {
+            actionError = translate($lang, "failedaction");
+        } finally {
+            actionBusy.delete = false;
+        }
     }
 
     onMount(load);
 </script>
 
 <h1>{translate($lang, "welcome", { name: data.user?.first_name ?? "" })}</h1>
+{#if actionError}<p role="alert">{actionError}</p>{/if}
+{#if actionNotice}<p role="status">{actionNotice}</p>{/if}
 
 <div class="dashboard-body" class:is-pending={!ready}>
     {#if !ready}
@@ -132,15 +170,16 @@
             {:else}
                 {#each retrievers as item}
                     <div class="card-wrapper">
-                        <article class="box-card" data-testid={`${item.name} card`} onclick={(event) => openCard(event, "/ai_config")}>
-                            <h3>{item.name}</h3>
+                        <article class="box-card" data-testid={`${item.name} card`}>
+                            <h3><a href="/ai_config" class="card-link">{item.name}</a></h3>
                             <p class="property switch-row">
                                 <span>{translate($lang, "enabled")}:</span>
                                 <label class="switch" data-testid={`enable ${item.name}`}>
                                     <input
                                         type="checkbox"
                                         checked={Boolean(item.enabled)}
-                                        onchange={() => toggle(item, "/back/api/language-model/retriever-configs/")}
+                                        disabled={Boolean(actionBusy[`/back/api/language-model/retriever-configs/${item.id}`])}
+                                        onchange={(event) => void toggle(item, "/back/api/language-model/retriever-configs/", event.currentTarget)}
                                     />
                                     <span class="track"></span>
                                 </label>
@@ -162,8 +201,8 @@
                         <button
                             type="button"
                             class="extra-action"
-                            disabled={item.index_status === "up_to_date"}
-                            onclick={() => reindex(item.id)}
+                            disabled={item.index_status === "up_to_date" || Boolean(actionBusy[`reindex-${item.id}`])}
+                            onclick={() => void reindex(item.id)}
                         >
                             {translate($lang, "reindex")}
                         </button>
@@ -180,15 +219,16 @@
         {:else}
             {#each llms as item}
                 <div class="card-wrapper">
-                    <article class="box-card" data-testid={`${item.name} card`} onclick={(event) => openCard(event, "/ai_config")}>
-                        <h3>{item.name}</h3>
+                    <article class="box-card" data-testid={`${item.name} card`}>
+                        <h3><a href="/ai_config" class="card-link">{item.name}</a></h3>
                         <p class="property switch-row">
                             <span>{translate($lang, "enabled")}:</span>
                             <label class="switch" data-testid={`enable ${item.name}`}>
                                 <input
                                     type="checkbox"
                                     checked={Boolean(item.enabled)}
-                                    onchange={() => toggle(item, "/back/api/language-model/llm-configs/")}
+                                    disabled={Boolean(actionBusy[`/back/api/language-model/llm-configs/${item.id}`])}
+                                    onchange={(event) => void toggle(item, "/back/api/language-model/llm-configs/", event.currentTarget)}
                                 />
                                 <span class="track"></span>
                             </label>
@@ -219,8 +259,8 @@
         {:else}
             {#each widgets as item}
                 <div class="card-wrapper">
-                    <article class="box-card" data-testid={`${item.name} card`} onclick={(event) => openCard(event, "/widget_config")}>
-                        <h3>{item.name}</h3>
+                    <article class="box-card" data-testid={`${item.name} card`}>
+                        <h3><a href="/widget_config" class="card-link">{item.name}</a></h3>
                         <p class="property"><span>{translate($lang, "domain")}:</span> {item.domain ?? ""}</p>
                         <p class="property"><span>{translate($lang, "fsmdef")}:</span> {label("fsm_def", item.fsm_def)}</p>
                         <div class="commands">
@@ -247,9 +287,10 @@
         <div class="dialog" role="dialog">
             <h2>{translate($lang, "warning")}</h2>
             <p>{translate($lang, "deleteitemwarning")}</p>
+            {#if actionError}<p role="alert">{actionError}</p>{/if}
             <div class="dialog-actions">
-                <button type="button" onclick={() => (deleting = null)}>{translate($lang, "cancel")}</button>
-                <button type="button" class="confirm" onclick={confirmDelete}>{translate($lang, "confirm")}</button>
+                <button type="button" disabled={Boolean(actionBusy.delete)} onclick={() => (deleting = null)}>{translate($lang, "cancel")}</button>
+                <button type="button" class="confirm" disabled={Boolean(actionBusy.delete)} onclick={confirmDelete}>{translate($lang, "confirm")}</button>
             </div>
         </div>
     </div>

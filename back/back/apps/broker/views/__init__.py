@@ -4,8 +4,8 @@ from io import BytesIO
 from zipfile import ZipFile
 
 import django_filters
-from django.conf import settings
 from django.core.serializers.json import DjangoJSONEncoder
+from django.db import transaction
 from django.db.models import Avg, Count, Q
 from django.db.models.functions import Trunc
 from django.http import HttpResponse, JsonResponse
@@ -22,7 +22,8 @@ from rest_framework.viewsets import GenericViewSet
 from back.config.storage_backends import select_private_storage
 
 from ...language_model.stats import calculate_general_stats, calculate_response_stats
-from ..models import ConsumerRoundRobinQueue, ConversationFeedback
+from ..feedback_tracing import send_conversation_feedback_to_laminar
+from ..models import ConsumerRoundRobinQueue
 from ..models.message import AdminReview, AgentType, Conversation, Message, UserFeedback
 from ..serializers import (
     AdminReviewSerializer,
@@ -39,32 +40,41 @@ logger = logging.getLogger(__name__)
 
 
 class ConversationFilterSet(django_filters.FilterSet):
-    reviewed = django_filters.CharFilter(method='filter_reviewed')
-    fsm_def = django_filters.CharFilter(method='filter_fsm_def')
-    user_feedback_exists = django_filters.BooleanFilter(method='filter_user_feedback_exists')
+    reviewed = django_filters.CharFilter(method="filter_reviewed")
+    fsm_def = django_filters.CharFilter(method="filter_fsm_def")
+    user_feedback_exists = django_filters.BooleanFilter(
+        method="filter_user_feedback_exists"
+    )
 
     class Meta:
         model = Conversation
         fields = {
-           'created_date': ['lte', 'gte'],
-           'id': ['exact'],
+            "created_date": ["lte", "gte"],
+            "id": ["exact"],
         }
 
     def filter_fsm_def(self, queryset, name, value):
-        return queryset.filter(message__stack__0__contains=[{'fsm_definition': value}]).distinct()
+        return queryset.filter(
+            message__stack__0__contains=[{"fsm_definition": value}]
+        ).distinct()
 
     def filter_reviewed(self, queryset, name, value):
         val = True
         if value == "completed":
             val = False
         if val:
-            return queryset.filter(message__adminreview__isnull=val).exclude(message__adminreview__isnull=not val).distinct()
+            return (
+                queryset.filter(message__adminreview__isnull=val)
+                .exclude(message__adminreview__isnull=not val)
+                .distinct()
+            )
         return queryset.filter(message__adminreview__isnull=val).distinct()
 
     def filter_user_feedback_exists(self, queryset, name, value):
         return queryset.filter(
             message__in=Message.objects.filter(
-                Q(source_userfeedback_set__isnull=False) | Q(target_userfeedback_set__isnull=False)
+                Q(source_userfeedback_set__isnull=False)
+                | Q(target_userfeedback_set__isnull=False)
             )
         ).distinct()
 
@@ -79,7 +89,7 @@ class ConversationAPIViewSet(
     queryset = Conversation.objects.all()
     serializer_class = ConversationSerializer
     filter_backends = [DjangoFilterBackend, SearchFilter, OrderingFilter]
-    search_fields = ['name']
+    search_fields = ["name"]
     filterset_class = ConversationFilterSet
 
     def get_serializer_class(self):
@@ -88,8 +98,14 @@ class ConversationAPIViewSet(
         return super().get_serializer_class()
 
     def get_permissions(self):
-        if self.action is not None and (self.action == 'retrieve' or self.action == 'destroy' or 'update' in self.action):
-            return [AllowAny(), ]
+        if self.action is not None and (
+            self.action == "retrieve"
+            or self.action == "destroy"
+            or "update" in self.action
+        ):
+            return [
+                AllowAny(),
+            ]
         return super(ConversationAPIViewSet, self).get_permissions()
 
     @staticmethod
@@ -234,9 +250,9 @@ class SenderAPIView(CreateAPIView, UpdateAPIView):
         )
 
 
-class ConsumerRoundRobinQueueViewSet(mixins.RetrieveModelMixin,
-                   mixins.ListModelMixin,
-                   GenericViewSet):
+class ConsumerRoundRobinQueueViewSet(
+    mixins.RetrieveModelMixin, mixins.ListModelMixin, GenericViewSet
+):
     serializer_class = ConsumerRoundRobinQueueSerializer
     queryset = ConsumerRoundRobinQueue.objects.all()
     filter_backends = [DjangoFilterBackend, SearchFilter, OrderingFilter]
@@ -259,7 +275,6 @@ class Stats(APIView):
         if max_date:
             conversations = conversations.filter(created_date__lte=max_date)
 
-
         # --- Total conversations
         total_conversations = conversations.count()
         # --- Message count per conversation
@@ -270,11 +285,15 @@ class Stats(APIView):
         conversations_message_avg = conversations.annotate(
             count=Count("message")
         ).aggregate(avg=Avg("count"))
-        message_avg = conversations_message_avg.get("avg") if conversations_message_avg else None
+        message_avg = (
+            conversations_message_avg.get("avg") if conversations_message_avg else None
+        )
         # --- Conversations by date
-        conversations_by_date = conversations.annotate(
-            date=Trunc("created_date", granularity)
-        ).values("created_date").annotate(count=Count("id"))
+        conversations_by_date = (
+            conversations.annotate(date=Trunc("created_date", granularity))
+            .values("created_date")
+            .annotate(count=Count("id"))
+        )
 
         # ----------- Messages -----------
         messages = Message.objects
@@ -285,31 +304,50 @@ class Stats(APIView):
 
         messages = messages.all()
 
-
         messages_with_prev = messages.filter(prev__isnull=False)
-        general_stats = calculate_general_stats(messages_with_prev, messages_with_prev.count())
+        general_stats = calculate_general_stats(
+            messages_with_prev, messages_with_prev.count()
+        )
         # ----------- Reviews and Feedbacks -----------
         admin_reviews = AdminReview.objects.filter(message__in=messages)
         # The old message column is gone. Feedback points at message_target.
         user_feedbacks = UserFeedback.objects.filter(message_target__in=messages)
         reviews_and_feedbacks = calculate_response_stats(admin_reviews, user_feedbacks)
 
-        positive_admin_reviews = admin_reviews.filter(ki_review_data__contains=[{"value": "positive"}]).count()
+        positive_admin_reviews = admin_reviews.filter(
+            ki_review_data__contains=[{"value": "positive"}]
+        ).count()
         total_admin_reviews = admin_reviews.filter(
-            Q(ki_review_data__contains=[{"value": "positive"}]) | Q(ki_review_data__contains=[{"value": "negative"}])
+            Q(ki_review_data__contains=[{"value": "positive"}])
+            | Q(ki_review_data__contains=[{"value": "negative"}])
         ).count()
         total_admin_relevant_reviews = admin_reviews.filter(
-            Q(ki_review_data__contains=[{"value": "positive"}]) | Q(ki_review_data__contains=[{"value": "alternative"}])
+            Q(ki_review_data__contains=[{"value": "positive"}])
+            | Q(ki_review_data__contains=[{"value": "alternative"}])
         ).count()
-        precision = positive_admin_reviews / total_admin_reviews if total_admin_reviews > 0 else 0
-        recall = positive_admin_reviews / total_admin_relevant_reviews if total_admin_relevant_reviews > 0 else 0
-        f1 = 2 * (precision * recall) / (precision + recall) if (precision + recall) > 0 else 0
+        precision = (
+            positive_admin_reviews / total_admin_reviews
+            if total_admin_reviews > 0
+            else 0
+        )
+        recall = (
+            positive_admin_reviews / total_admin_relevant_reviews
+            if total_admin_relevant_reviews > 0
+            else 0
+        )
+        f1 = (
+            2 * (precision * recall) / (precision + recall)
+            if (precision + recall) > 0
+            else 0
+        )
 
         return JsonResponse(
             {
                 "total_conversations": total_conversations,
                 "conversations_message_count": list(conversations_message_count.all()),
-                "conversations_message_avg": float(round(message_avg, 2)) if message_avg is not None else 0,
+                "conversations_message_avg": (
+                    float(round(message_avg, 2)) if message_avg is not None else 0
+                ),
                 "total_messages": messages.count(),  # Change this line
                 "conversations_by_date": list(conversations_by_date.all()),
                 **general_stats,
@@ -324,165 +362,127 @@ class Stats(APIView):
 
 
 class ConversationFeedbackView(CreateAPIView):
-    """API View for submitting user feedback on conversations."""
+    """Keep Cawl's conversation-feedback API available to opt-in widget embeds."""
 
     serializer_class = ConversationFeedbackSerializer
     permission_classes = [AllowAny]
 
-    def perform_create(self, serializer: ConversationFeedbackSerializer):
+    def perform_create(self, serializer):
+        """Send telemetry only after persistence, so export cannot block storage."""
         feedback = serializer.save()
-        self._send_to_laminar(feedback)
-
-    def _send_to_laminar(self, feedback: ConversationFeedback):
-        """Send feedback data to Laminar for monitoring and analysis."""
-
-        from lmnr import Laminar
-
-        api_key = settings.LMNR_PROJECT_API_KEY
-        base_url = settings.LMNR_BASE_URL
-
-        if not api_key or not base_url:
-            logger.info("Laminar API key or base URL not set. Skipping integration.")
-            return
-
-        Laminar.initialize(
-            project_api_key=api_key,
-            base_url=base_url,
-            grpc_port=settings.LMNR_GRPC_PORT,
-            http_port=settings.LMNR_HTTP_PORT,
-        )
-
-        span = None
-        try:
-            span = Laminar.start_span(
-                input=feedback.comment if feedback.comment else None,
-                name="internal_tester_feedback",
-                tags=feedback.tags if feedback.tags else None,
-            )
-
-            with Laminar.use_span(span):
-                Laminar.set_trace_session_id(
-                    feedback.conversation.platform_conversation_id
-                )
-
-                span.set_attribute("lmnr.span.type", "feedback")
-                span.set_attribute("feedback.source", "diagnostic_grid_v1")
-                span.set_attribute("feedback.tags", feedback.tags)
-                span.set_attribute("feedback.comment", feedback.comment)
-
-        except Exception:
-            logger.exception("Error occurred while sending feedback to Laminar")
-        finally:
-            if span:
-                span.end()
+        # Export only committed feedback; Laminar failures never roll back the POST.
+        transaction.on_commit(lambda: send_conversation_feedback_to_laminar(feedback))
 
 
 class FileUploadView(APIView):
     """
     API View for secure file upload and retrieval using presigned URLs.
-    
+
     POST: Upload a file to private storage and return metadata with presigned URL
     GET: Retrieve a presigned URL for an existing file
     """
+
     permission_classes = [AllowAny]
-    
+
     def post(self, request, format=None):
         """Upload a file to private storage and return presigned URL for access."""
-        file = request.FILES.get('file')
+        file = request.FILES.get("file")
         if not file:
             return Response(
-                {'error': 'No file provided'}, 
-                status=status.HTTP_400_BAD_REQUEST
+                {"error": "No file provided"}, status=status.HTTP_400_BAD_REQUEST
             )
-        
+
         try:
             # Get expiration time from request (default 1 hour)
-            expire_seconds = int(request.data.get('expire', 3600))
+            expire_seconds = int(request.data.get("expire", 3600))
             if expire_seconds > 86400:  # Max 24 hours
                 expire_seconds = 86400
-            
+
             # Use private storage for security
             private_storage = select_private_storage()
-            
+
             # Save the file with a unique name
             file_name = private_storage.save(file.name, file)
-            
+
             # Generate presigned URL for GET access
-            if hasattr(private_storage, 'generate_presigned_url_get'):
+            if hasattr(private_storage, "generate_presigned_url_get"):
                 # S3 storage
                 presigned_url = private_storage.generate_presigned_url_get(
-                    file_name, 
-                    expires_in=expire_seconds
+                    file_name, expires_in=expire_seconds
                 )
             else:
                 # Local storage fallback
                 presigned_url = private_storage.url(file_name)
-            
-            return Response({
-                'file_name': file_name,
-                'content_type': file.content_type,
-                'presigned_url': presigned_url,
-                'expires_in': expire_seconds
-            }, status=status.HTTP_201_CREATED)
-            
+
+            return Response(
+                {
+                    "file_name": file_name,
+                    "content_type": file.content_type,
+                    "presigned_url": presigned_url,
+                    "expires_in": expire_seconds,
+                },
+                status=status.HTTP_201_CREATED,
+            )
+
         except Exception as e:
             return Response(
-                {'error': f'Failed to upload file: {str(e)}'}, 
-                status=status.HTTP_500_INTERNAL_SERVER_ERROR
+                {"error": f"Failed to upload file: {str(e)}"},
+                status=status.HTTP_500_INTERNAL_SERVER_ERROR,
             )
-    
+
     def get(self, request, format=None):
         """Generate a new presigned URL for an existing file."""
-        file_name = request.query_params.get('file_name')
+        file_name = request.query_params.get("file_name")
         if not file_name:
             return Response(
-                {'error': 'file_name parameter is required'}, 
-                status=status.HTTP_400_BAD_REQUEST
+                {"error": "file_name parameter is required"},
+                status=status.HTTP_400_BAD_REQUEST,
             )
-        
+
         try:
             # Get expiration time from request (default 1 hour)
-            expire_seconds = int(request.query_params.get('expire', 3600))
+            expire_seconds = int(request.query_params.get("expire", 3600))
             if expire_seconds > 86400:  # Max 24 hours
                 expire_seconds = 86400
-                
+
             private_storage = select_private_storage()
-            
+
             # Check if file exists
             if not private_storage.exists(file_name):
                 return Response(
-                    {'error': 'File not found'}, 
-                    status=status.HTTP_404_NOT_FOUND
+                    {"error": "File not found"}, status=status.HTTP_404_NOT_FOUND
                 )
-            
+
             # Generate presigned URL for GET access
-            if hasattr(private_storage, 'generate_presigned_url_get'):
+            if hasattr(private_storage, "generate_presigned_url_get"):
                 # S3 storage
                 presigned_url = private_storage.generate_presigned_url_get(
-                    file_name, 
-                    expires_in=expire_seconds
+                    file_name, expires_in=expire_seconds
                 )
             else:
                 # Local storage fallback
                 presigned_url = private_storage.url(file_name)
-            
+
             # Get file metadata
             file_size = private_storage.size(file_name)
-            
-            return Response({
-                'file_name': file_name,
-                'size': file_size,
-                'presigned_url': presigned_url,
-                'expires_in': expire_seconds
-            }, status=status.HTTP_200_OK)
-            
+
+            return Response(
+                {
+                    "file_name": file_name,
+                    "size": file_size,
+                    "presigned_url": presigned_url,
+                    "expires_in": expire_seconds,
+                },
+                status=status.HTTP_200_OK,
+            )
+
         except ValueError:
             return Response(
-                {'error': 'Invalid expire parameter. Must be a number.'}, 
-                status=status.HTTP_400_BAD_REQUEST
+                {"error": "Invalid expire parameter. Must be a number."},
+                status=status.HTTP_400_BAD_REQUEST,
             )
         except Exception as e:
             return Response(
-                {'error': f'Failed to generate presigned URL: {str(e)}'}, 
-                status=status.HTTP_500_INTERNAL_SERVER_ERROR
+                {"error": f"Failed to generate presigned URL: {str(e)}"},
+                status=status.HTTP_500_INTERNAL_SERVER_ERROR,
             )

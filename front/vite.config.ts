@@ -1,9 +1,7 @@
-import type { ClientRequest, IncomingMessage } from "node:http";
 import { sveltekit } from "@sveltejs/kit/vite";
-import { defineConfig, loadEnv } from "vite";
-import path from "node:path";
+import { defineConfig, loadEnv, type ProxyOptions } from "vite";
 
-function forwardToken(proxy: { on: (event: string, handler: (proxyReq: ClientRequest, req: IncomingMessage) => void) => void }) {
+function forwardToken(proxy: Parameters<NonNullable<ProxyOptions["configure"]>>[0]) {
     proxy.on("proxyReq", (proxyReq, req) => {
         if (proxyReq.getHeader("authorization")) {
             return;
@@ -22,13 +20,8 @@ export default defineConfig(({ mode }) => {
 
     return {
         plugins: [sveltekit()],
-        resolve: {
-            alias: {
-                "chatfaq-widget": path.resolve(import.meta.dirname, "../widget/src/index.ts"),
-            },
-        },
         server: {
-            // Playwright reaches this server as http://admin:3000 inside Compose.
+            // Playwright reaches this server as http://front:3000 inside Compose.
             allowedHosts: true,
             fs: {
                 allow: [".."],

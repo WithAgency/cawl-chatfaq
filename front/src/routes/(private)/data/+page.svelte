@@ -1,12 +1,23 @@
 <script lang="ts">
     import ResourceView from "$lib/components/ResourceView.svelte";
+    import IntentsView from "$lib/components/IntentsView.svelte";
+    import DataSources from "$lib/components/DataSources.svelte";
+    import SourceDrafts from "$lib/components/SourceDrafts.svelte";
     import { lang, translate } from "$lib/i18n";
+    import type { SourceDraft } from "$lib/data-source-form";
 
     let itemsKnowledgeBase = $state<string | null>(null);
     let tab = $state("knowledge-base");
+    let sourceBase = $state<{ id: string; name: string } | null>(null);
+    let stagedSources = $state<SourceDraft[]>([]);
 
     const nameFilter = [{ type: "search" as const, placeholder: "Name", field: "search" }];
+    let { data } = $props();
 </script>
+
+{#snippet createSources()}
+    <SourceDrafts bind:drafts={stagedSources} useRay={data.useRay} />
+{/snippet}
 
 <h1>{translate($lang, "data")}</h1>
 <div role="tablist">
@@ -16,9 +27,21 @@
     <button type="button" role="tab" aria-selected={tab === "knowledge-item"} onclick={() => (tab = "knowledge-item")}>
         {translate($lang, "knowledgeitem")}
     </button>
+    {#if data.useRay}
+        <button type="button" role="tab" aria-selected={tab === "existing_intents"} onclick={() => (tab = "existing_intents")}>
+            {translate($lang, "existingintents")}
+        </button>
+        <button type="button" role="tab" aria-selected={tab === "suggested_intents"} onclick={() => (tab = "suggested_intents")}>
+            {translate($lang, "suggestedintents")}
+        </button>
+    {/if}
 </div>
 
-{#if tab === "knowledge-base"}
+{#if sourceBase}
+    <DataSources baseId={sourceBase.id} baseName={sourceBase.name} useRay={data.useRay}
+        bind:staged={stagedSources}
+        onexit={() => { sourceBase = null; stagedSources = []; }} />
+{:else if tab === "knowledge-base"}
     <ResourceView
         readableName={translate($lang, "knowledgebase")}
         apiUrl="/back/api/language-model/knowledge-bases/"
@@ -35,6 +58,8 @@
             { key: "num_of_knowledge_items", label: translate($lang, "knowledgeitems") },
         ]}
         excludeFields={["num_of_data_sources", "num_of_knowledge_items"]}
+        createExtra={createSources}
+        onCancelWrite={() => (stagedSources = [])}
         filters={nameFilter}
         itemActionLabel={translate($lang, "viewknowledgeitems")}
         itemActionTestId={(item) => `view knowledge items ${item.name}`}
@@ -42,8 +67,16 @@
             itemsKnowledgeBase = String(item.id);
             tab = "knowledge-item";
         }}
+        extraAction={{
+            label: translate($lang, "datasources"),
+            run: (item) => {
+                stagedSources = [];
+                sourceBase = { id: String(item.id), name: String(item.name ?? item.id) };
+            },
+        }}
+        onCreated={(item) => (sourceBase = { id: String(item.id), name: String(item.name ?? item.id) })}
     />
-{:else}
+{:else if tab === "knowledge-item"}
     <ResourceView
         readableName={translate($lang, "knowledgeitem")}
         apiUrl="/back/api/language-model/knowledge-items/"
@@ -72,4 +105,6 @@
         ]}
         query={itemsKnowledgeBase ? { knowledge_base__id: itemsKnowledgeBase } : {}}
     />
+{:else if data.useRay}
+    <IntentsView suggested={tab === "suggested_intents"} />
 {/if}

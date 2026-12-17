@@ -1,6 +1,7 @@
 <script lang="ts">
     import { page } from "$app/state";
     import { onMount } from "svelte";
+    import "chatfaq-widget/style.css";
 
     const widgetId = page.url.searchParams.get("widget_id") ?? "";
 

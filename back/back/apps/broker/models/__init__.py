@@ -10,6 +10,7 @@ class ConsumerRoundRobinQueue(ChangesMixin):
     RPCConsumerRoundRobinQueue: This table is used to keep track of the round robin queue of the RPC consumers.
     This is used to distribute the RPC messages between the RPC consumers from the Bot Consumers.
     """
+
     layer_group_name = models.CharField(max_length=255, unique=True)
     rr_group_key = models.CharField(max_length=255)
 
@@ -25,7 +26,11 @@ class ConsumerRoundRobinQueue(ChangesMixin):
         """
         This method implements the Round Robin.
         """
-        rpc_consumer = cls.objects.filter(rr_group_key=rr_group_key).order_by("updated_date").first()
+        rpc_consumer = (
+            cls.objects.filter(rr_group_key=rr_group_key)
+            .order_by("updated_date")
+            .first()
+        )
         rpc_consumer.updated_date = timezone.now()
         rpc_consumer.save()
         return rpc_consumer.layer_group_name
@@ -57,6 +62,7 @@ class RemoteSDKParsers(ChangesMixin):
     This table is used to keep track of the parsers registered by the remote SDKs and the channel's group name to which
     the parsing request should be sent.
     """
+
     layer_group_name = models.CharField(max_length=255)
     parser_name = models.CharField(max_length=255)
 
@@ -65,7 +71,9 @@ class RemoteSDKParsers(ChangesMixin):
         """
         This method is used to get the channel's group name to which the parsing request should be sent.
         """
-        parser_consumer = cls.objects.filter(parser_name=parser_name).order_by("updated_date").first()
+        parser_consumer = (
+            cls.objects.filter(parser_name=parser_name).order_by("updated_date").first()
+        )
         if parser_consumer:
             parser_consumer.updated_date = timezone.now()
             parser_consumer.save()
@@ -97,7 +105,7 @@ class RemoteSDKParsers(ChangesMixin):
 
 
 class ConversationFeedback(ChangesMixin):
-    """Store the feedback given by the users on the conversations."""
+    """Keep conversation-level feedback separate from votes on individual messages."""
 
     conversation = models.ForeignKey(
         "broker.Conversation", on_delete=models.CASCADE, related_name="feedbacks"

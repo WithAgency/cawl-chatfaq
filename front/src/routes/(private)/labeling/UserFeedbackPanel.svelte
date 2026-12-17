@@ -1,3 +1,4 @@
+<!-- Separate user-feedback review from message labeling and knowledge review. -->
 <script lang="ts">
     import { lang, translate } from "$lib/i18n";
     import { apiFetch } from "$lib/api-fetch";
@@ -10,27 +11,49 @@
             star_rating_max?: number;
             feedback_comment?: string;
             feedback_selection?: string[];
+            feedback_comment_selection?: string[];
         };
     }
 
     let { messageId }: { messageId: string } = $props();
     let rows = $state<Feedback[]>([]);
+    let loading = $state(true);
+    let error = $state("");
+    let loadGeneration = 0;
 
     async function load() {
-        const response = await apiFetch(`/back/api/broker/user-feedback/?message_target=${messageId}`);
-        rows = response.ok ? ((await response.json()).results ?? []) : [];
+        const generation = ++loadGeneration;
+        const requested = messageId;
+        rows = [];
+        loading = true;
+        error = "";
+        try {
+            const response = await apiFetch(`/back/api/broker/user-feedback/?message_target=${encodeURIComponent(requested)}`);
+            if (!response.ok) throw new Error(`Feedback unavailable (${response.status})`);
+            const result = await response.json();
+            if (generation === loadGeneration) rows = result.results ?? [];
+        } catch {
+            if (generation === loadGeneration) error = translate($lang, "failedaction");
+        } finally {
+            if (generation === loadGeneration) loading = false;
+        }
     }
 
     $effect(() => {
-        messageId;
-        load();
+        void load();
+        return () => { loadGeneration += 1; };
     });
 </script>
 
-{#if rows.length === 0}
+{#if loading}
+    <p role="status">Loading feedback…</p>
+{:else if error}
+    <p role="alert">{error}</p>
+{:else if rows.length === 0}
     <p class="empty">{translate($lang, "nofeedbackyet")}</p>
 {:else}
     {#each rows as row}
+        {@const reasons = row.feedback_data?.feedback_comment_selection ?? row.feedback_data?.feedback_selection}
         <div class="row">
             {#if row.feedback_data?.thumb_value === "positive"}
                 <img src="/icons/thumb-up.svg" alt="" />
@@ -43,8 +66,8 @@
             {#if row.feedback_data?.feedback_comment}
                 <p>{translate($lang, "comment:")} {row.feedback_data.feedback_comment}</p>
             {/if}
-            {#if row.feedback_data?.feedback_selection?.length}
-                <p>{translate($lang, ". selections:")} {row.feedback_data.feedback_selection.join(", ")}</p>
+            {#if reasons?.length}
+                <p>{translate($lang, ". selections:")} {reasons.join(", ")}</p>
             {/if}
         </div>
     {/each}

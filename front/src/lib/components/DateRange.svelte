@@ -238,6 +238,8 @@
                     </div>
                     <div
                         class="grid"
+                        role="group"
+                        aria-label={`Dates in ${monthLabel(month)}`}
                         class:spanned={Boolean(rangeStart && rangeEnd && midnight(rangeStart) !== midnight(rangeEnd))}
                         onmouseleave={() => preview(null)}
                     >

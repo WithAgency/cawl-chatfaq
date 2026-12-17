@@ -10,5 +10,6 @@ export const load: PageServerLoad = async ({ fetch, cookies, url }) => {
         // An already anonymous session still leaves the login page.
     }
     cookies.delete("token", { path: "/", secure: url.protocol === "https:" });
+    cookies.delete("rememberme", { path: "/", secure: url.protocol === "https:" });
     redirect(303, "/login");
 };

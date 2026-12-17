@@ -1,8 +1,14 @@
 <script lang="ts">
     import en from "$lib/locales/en.json";
 
-    let { form } = $props();
+    let { data, form } = $props();
+    let email = $state("");
+    let remember = $state(false);
     let forgotNotice = $state(false);
+    $effect(() => {
+        email = data.email;
+        remember = data.remembered;
+    });
 </script>
 
 <div class="login-page">
@@ -38,6 +44,7 @@
                     type="email"
                     autocomplete="username"
                     placeholder={en.enteryouremail}
+                    bind:value={email}
                 />
             </label>
             <label class="password">
@@ -55,7 +62,7 @@
             {/if}
             <div class="remember-row">
                 <label class="remember">
-                    <input name="remember" type="checkbox" />
+                    <input name="remember" type="checkbox" bind:checked={remember} />
                     <span class="box"></span>
                     {en.rememberme}
                 </label>

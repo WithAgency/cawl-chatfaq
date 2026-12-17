@@ -1,8 +1,12 @@
 from django.apps import apps
 from rest_framework import serializers
-from rest_framework.exceptions import NotFound
 
-from back.apps.broker.models.message import Message, AdminReviewValue, AgentType
+from back.apps.broker.models.message import (
+    AdminReviewValue,
+    AgentType,
+    Conversation,
+    Message,
+)
 from back.apps.fsm.models import FSMDefinition
 
 
@@ -15,8 +19,24 @@ class IdsSerializer(serializers.Serializer):
 
 
 class ConversationFeedbackSerializer(serializers.ModelSerializer):
-    """Serializer for ConversationFeedback model."""
+    """Accept the public broker conversation ID used by widget embeds."""
+
     conversation_id = serializers.CharField(write_only=True)
+    tags = serializers.ListField(
+        child=serializers.ChoiceField(
+            choices=[
+                "wrong_business_logic",
+                "safeguard_not_respected",
+                "insufficient_conversation_quality",
+                "rag_error",
+                "conversion_incorrect",
+                "technical_robustness",
+                "multi_turn_inconsistency",
+            ]
+        ),
+        allow_empty=False,
+    )
+    comment = serializers.CharField(required=False, allow_blank=True, max_length=1000)
 
     class Meta:
         model = apps.get_model("broker", "ConversationFeedback")
@@ -31,16 +51,17 @@ class ConversationFeedbackSerializer(serializers.ModelSerializer):
         read_only_fields = ["id", "created_date", "updated_date"]
 
     def create(self, validated_data):
+        """Resolve the public broker ID instead of treating it as a database PK."""
         platform_id = validated_data.pop("conversation_id")
-        Conversation = apps.get_model("broker", "Conversation")
         try:
             conversation = Conversation.objects.get(
                 platform_conversation_id=platform_id
             )
         except Conversation.DoesNotExist:
-            raise NotFound(f"Conversation with platform_id '{platform_id}' not found.")
-
-        return apps.get_model("broker", "ConversationFeedback").objects.create(
+            raise serializers.ValidationError(
+                {"conversation_id": "Conversation not found"}
+            )
+        return self.Meta.model.objects.create(
             conversation=conversation, **validated_data
         )
 
@@ -56,6 +77,7 @@ class ConsumerRoundRobinQueueSerializer(serializers.ModelSerializer):
 
     def get_fsm_name(self, obj):
         from back.apps.fsm.models import FSMDefinition
+
         return FSMDefinition.objects.get(id=obj.rr_group_key).name
 
     class Meta:
@@ -71,7 +93,11 @@ class AdminReviewSerializer(serializers.ModelSerializer):
 
 def _get_fsm_defs(_, obj):
     """Returns the FSM definitions name"""
-    fsm_def_ids = Message.objects.filter(conversation=obj).values_list("stack__0__fsm_definition", flat=True).distinct()
+    fsm_def_ids = (
+        Message.objects.filter(conversation=obj)
+        .values_list("stack__0__fsm_definition", flat=True)
+        .distinct()
+    )
     fsm_def_ids = list(filter(None, fsm_def_ids))
     defs = []
     for fsm_def_id in fsm_def_ids:
@@ -121,10 +147,11 @@ class ConversationSerializer(serializers.ModelSerializer):
                 return msg.receiver.get("id")
 
     def get_num_user_msgs(self, obj):
-        return Message.objects.filter(conversation=obj, sender__type=AgentType.human.value).count()
+        return Message.objects.filter(
+            conversation=obj, sender__type=AgentType.human.value
+        ).count()
 
     get_fsm_defs = _get_fsm_defs
-
 
 
 class AdminReviewValue(serializers.Serializer):
@@ -135,7 +162,9 @@ class AdminReviewValue(serializers.Serializer):
 
 
 class AdminReviewSerializer(serializers.ModelSerializer):
-    ki_review_data = serializers.ListField(child=AdminReviewValue(), required=False, allow_null=True)
+    ki_review_data = serializers.ListField(
+        child=AdminReviewValue(), required=False, allow_null=True
+    )
 
     class Meta:
         from back.apps.broker.models.message import AdminReview  # TODO: CI
@@ -148,11 +177,26 @@ class StatsSerializer(serializers.Serializer):
     min_date = serializers.DateField(required=False, allow_null=True)
     max_date = serializers.DateField(required=False, allow_null=True)
     granularity = serializers.ChoiceField(
-        required=False, choices=["year", "quarter", "month", "week", "day", "date", "time", "hour", "minute", "second"], default="day"
+        required=False,
+        choices=[
+            "year",
+            "quarter",
+            "month",
+            "week",
+            "day",
+            "date",
+            "time",
+            "hour",
+            "minute",
+            "second",
+        ],
+        default="day",
     )
 
 
 class RetrieverRequestSerializer(serializers.Serializer):
-    retriever_config_name = serializers.CharField(required=True, allow_blank=False, allow_null=False)
+    retriever_config_name = serializers.CharField(
+        required=True, allow_blank=False, allow_null=False
+    )
     query = serializers.CharField(required=True, allow_blank=False, allow_null=False)
     top_k = serializers.IntegerField(default=3)
